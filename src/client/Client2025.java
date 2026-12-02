@@ -18,6 +18,8 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
@@ -32,6 +34,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.Vector;
 
+import javax.imageio.ImageIO;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -56,12 +59,15 @@ import javax.swing.border.AbstractBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
 public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private static final long serialVersionUID = 2L;
 
 	// [추가] 아이디 규칙 (서버와 동일): 한글/영문/숫자/_/- 만, 1~12자
 	private static final String ID_RULE = "^[가-힣A-Za-z0-9_-]{1,12}$";
+	// [추가] 사진 한 장의 최대 크기 (서버와 동일, 5MB)
+	private static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 	// Login GUI 변수
 	private JFrame loginGUI = new JFrame("로그인"); // 로그인 창 프레임
@@ -93,6 +99,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private JButton loginThemeBtn = new JButton(); // 로그인 창의 라이트/다크 전환
 	private JButton viewModeBtn = new JButton("목록형으로 보기"); // 말풍선 ↔ 목록형 전환
 	private JButton saveChatBtn = new JButton("대화 저장"); // [추가] 대화 내용을 txt 파일로 저장
+	private JButton imageBtn = new JButton("사진"); // [추가] 사진 보내기
 	private JLabel myNameLabel = new JLabel(); // 사이드바 위쪽 내 아이디
 	private JLabel roomTitleLabel = new JLabel(); // 채팅창 위쪽 방 이름
 	private JLabel roomCountLabel = new JLabel(); // 방 참여자 수
@@ -350,7 +357,15 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		msg_tf.setPreferredSize(new Dimension(100, 38));
 		input.add(msg_tf, BorderLayout.CENTER);
 		sendBtn.setPreferredSize(new Dimension(76, 38));
-		input.add(sendBtn, BorderLayout.EAST);
+		// [추가] 전송 버튼 왼쪽에 사진 버튼
+		imageBtn.setPreferredSize(new Dimension(64, 38));
+		imageBtn.setToolTipText("사진 보내기 (png, jpg, gif, bmp / 5MB 이하)");
+		imageBtn.setFocusable(false);
+		JPanel inputBtns = new JPanel(new BorderLayout(6, 0));
+		inputBtns.setOpaque(false);
+		inputBtns.add(imageBtn, BorderLayout.WEST);
+		inputBtns.add(sendBtn, BorderLayout.CENTER);
+		input.add(inputBtns, BorderLayout.EAST);
 		chat.add(input, BorderLayout.SOUTH);
 		return chat;
 	}
@@ -414,6 +429,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			}
 		});
 		saveChatBtn.addActionListener(this); // [추가] 대화 저장
+		imageBtn.addActionListener(this); // [추가] 사진 보내기
 		// [추가] Ctrl+S = 대화 저장
 		getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
 				.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK), "saveChat");
@@ -525,6 +541,19 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 					while (true) {
 						final String msg = dis.readUTF(); // 메시지 수신 대기
 						System.out.println("서버로부터 받은 메시지: " + msg);
+						if (msg.startsWith("ImageMsg/")) {
+							// [추가] 사진: 머리말 뒤에 [길이 + 바이트]가 이어서 옴
+							// 이 스레드에서 바로 읽어야 다음 메시지와 섞이지 않음
+							int length = dis.readInt();
+							if (length <= 0 || length > MAX_IMAGE_BYTES) {
+								throw new IOException("사진 크기가 잘못됨: " + length);
+							}
+							byte[] data = new byte[length];
+							dis.readFully(data);
+							final BufferedImage image = decodeImage(data); // 화면이 멈추지 않게 여기서 미리 변환
+							SwingUtilities.invokeLater(() -> handleImageMsg(msg, image));
+							continue;
+						}
 						// [수정] 화면 처리는 Swing 이벤트 스레드에 맡김
 						// - 쪽지/알림창이 떠 있어도 수신 스레드가 멈추지 않음
 						// - 채팅창 자동 스크롤이 정상 동작
@@ -547,14 +576,88 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	}
 
 	// 서버로 메시지 전송
-	void sendMsg(String msg) {
+	// [수정] synchronized: 사진을 보내는 중에 다른 메시지가 끼어들지 않도록 (sendImage와 같은 잠금)
+	synchronized void sendMsg(String msg) {
 		try {
 			dos.writeUTF(msg); // 문자열 메시지 전송
 		} catch (IOException e) {
 			if (!closing) {
-				JOptionPane.showMessageDialog(this, "메시지 전송 중 오류가 발생했습니다.", "오류", JOptionPane.ERROR_MESSAGE);
+				// [수정] 잠금을 잡은 채로 알림창을 띄우지 않도록 나중에 표시
+				SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "메시지 전송 중 오류가 발생했습니다.",
+						"오류", JOptionPane.ERROR_MESSAGE));
 			}
 		}
+	}
+
+	// [추가] 사진 전송: 머리말(SendImage/방이름/파일이름) + 길이 + 바이트를 한 번에
+	synchronized void sendImage(String header, byte[] data) {
+		try {
+			dos.writeUTF(header);
+			dos.writeInt(data.length);
+			dos.write(data);
+			dos.flush();
+		} catch (IOException e) {
+			if (!closing) {
+				SwingUtilities.invokeLater(() -> showErrorMessage("사진 전송 중 오류가 발생했습니다.", "오류"));
+			}
+		}
+	}
+
+	// [추가] 받은 바이트를 사진으로 변환 (사진이 아니거나 깨졌으면 null)
+	private static BufferedImage decodeImage(byte[] data) {
+		try {
+			return ImageIO.read(new ByteArrayInputStream(data));
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	// [추가] 사진 메시지 표시: ImageMsg/번호/안읽은수/보낸ID/파일이름
+	private void handleImageMsg(String header, BufferedImage image) {
+		String[] p = header.split("/", 5);
+		if (p.length < 5) {
+			return;
+		}
+		int msgId = Integer.parseInt(p[1]);
+		String sender = p[3];
+		chatView.addImage(sender, p[4], image, sender.equals(clientID), msgId, Integer.parseInt(p[2]));
+		typingUsers.remove(sender);
+		updateTypingLabel();
+		lastReceivedMsgId = Math.max(lastReceivedMsgId, msgId);
+		sendReadIfActive();
+	}
+
+	// [추가] 사진 버튼: 파일을 고르면 전송
+	private void handleImageButtonClick() {
+		if (myRoomID.isEmpty()) {
+			return;
+		}
+		JFileChooser chooser = new JFileChooser();
+		chooser.setFileFilter(new FileNameExtensionFilter("사진 (png, jpg, gif, bmp)", "png", "jpg", "jpeg", "gif", "bmp"));
+		if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+			sendImageFile(chooser.getSelectedFile());
+		}
+	}
+
+	// [추가] 크기(5MB)와 사진 여부를 확인한 뒤, 별도 스레드에서 전송 (큰 사진도 화면이 멈추지 않게)
+	void sendImageFile(File file) {
+		if (file.length() > MAX_IMAGE_BYTES) {
+			showErrorMessage("5MB 이하의 사진만 보낼 수 있습니다.", "사진 보내기");
+			return;
+		}
+		byte[] data;
+		try {
+			data = Files.readAllBytes(file.toPath());
+		} catch (IOException e) {
+			showErrorMessage("파일을 읽을 수 없습니다: " + e.getMessage(), "사진 보내기");
+			return;
+		}
+		if (decodeImage(data) == null) {
+			showErrorMessage("사진 파일(png, jpg, gif, bmp)만 보낼 수 있습니다.", "사진 보내기");
+			return;
+		}
+		String header = "SendImage/" + myRoomID + "/" + file.getName();
+		new Thread(() -> sendImage(header, data)).start();
 	}
 
 	// [추가] "프로토콜/값1/값2" 를 최대 3조각으로 나눔 (값2 안의 '/'는 그대로 유지, 없는 값은 "")
@@ -641,6 +744,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			sendReadIfActive(); // 창을 보고 있으면 바로 읽음 처리
 			break;
 		}
+
+		case "ImageFail": // [추가] 서버가 사진을 거절함
+			showErrorMessage(message, "사진 보내기");
+			break;
 
 		case "ReadCount": // [추가] 안 읽은 사람 수 갱신: ReadCount/번호/남은수
 			chatView.setUnread(Integer.parseInt(message), Integer.parseInt(rest));
@@ -740,6 +847,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		exitRoomBtn.setVisible(inRoom);
 		msg_tf.setEditable(inRoom);
 		sendBtn.setEnabled(inRoom);
+		imageBtn.setEnabled(inRoom); // [추가]
 		msg_tf.putClientProperty("JTextField.placeholderText",
 				inRoom ? "메시지 입력  ·  귓속말: /w 아이디 내용" : "채팅방에 들어가면 메시지를 보낼 수 있어요");
 		msg_tf.repaint();
@@ -855,6 +963,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			boolean toBubble = !chatView.isBubbleMode(); // [추가] 말풍선 ↔ 목록형 전환
 			chatView.setBubbleMode(toBubble);
 			viewModeBtn.setText(toBubble ? "목록형으로 보기" : "말풍선으로 보기");
+		} else if (e.getSource() == imageBtn) {
+			handleImageButtonClick(); // [추가] 사진 보내기
 		} else if (e.getSource() == saveChatBtn) {
 			handleSaveChat(); // [추가] 대화 저장
 		} else if (e.getSource() == themeBtn || e.getSource() == loginThemeBtn) {

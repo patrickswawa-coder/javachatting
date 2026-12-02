@@ -46,6 +46,9 @@ public class Server2025 extends JFrame implements ActionListener {
 	// [추가] 비속어 필터: 채팅, 귓속말, 쪽지에서 아래 단어를 *로 가림 (단어는 자유롭게 추가하면 됨)
 	private static final String[] BAD_WORDS = { "시발", "씨발", "ㅅㅂ", "병신", "ㅂㅅ", "개새끼", "바보", "멍청이", "fuck", "shit" };
 
+	// [추가] 사진 한 장의 최대 크기 (5MB)
+	public static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
 	public Server2025() {
 		initGUI(); // GUI 초기화 메서드 호출
 		setupActionListeners(); // 버튼 리스너 설정
@@ -102,6 +105,28 @@ public class Server2025 extends JFrame implements ActionListener {
 	}
 
 	// [추가] 비속어를 같은 길이의 *로 바꿈 (영어는 대소문자 구분 없이)
+	// [추가] 파일 앞부분의 형식 표시로 사진인지 확인 (PNG, JPG, GIF, BMP)
+	static boolean isImage(byte[] d) {
+		if (d.length < 4) {
+			return false;
+		}
+		boolean png = (d[0] & 0xFF) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G';
+		boolean jpg = (d[0] & 0xFF) == 0xFF && (d[1] & 0xFF) == 0xD8 && (d[2] & 0xFF) == 0xFF;
+		boolean gif = d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8';
+		boolean bmp = d[0] == 'B' && d[1] == 'M';
+		return png || jpg || gif || bmp;
+	}
+
+	// [추가] 파일 이름에서 폴더 경로를 떼고 길이를 제한 (예: "../a/b.png" → "b.png")
+	static String cleanFileName(String name) {
+		String n = name.replace('\\', '/');
+		n = n.substring(n.lastIndexOf('/') + 1).trim();
+		if (n.isEmpty()) {
+			n = "사진";
+		}
+		return n.length() > 40 ? n.substring(n.length() - 40) : n;
+	}
+
 	static String filterBadWords(String text) {
 		String result = text;
 		for (String word : BAD_WORDS) {
@@ -311,6 +336,22 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
+		// [추가] 사진 보내기: 머리말(글자) + 길이 + 바이트를 한 번에
+		// sendMsg와 같은 잠금(synchronized)을 써서 사진 중간에 다른 메시지가 끼어들지 않도록 함
+		synchronized void sendImage(String header, byte[] data) {
+			if (clientSocket == null || clientSocket.isClosed()) {
+				return;
+			}
+			try {
+				dos.writeUTF(header);
+				dos.writeInt(data.length);
+				dos.write(data);
+				dos.flush();
+			} catch (IOException e) {
+				appendLog("사진 전송 오류(" + clientID + "): " + e.getMessage());
+			}
+		}
+
 		// [수정] synchronized: 여러 스레드가 동시에 같은 사람에게 보내도 메시지가 섞이지 않도록
 		synchronized void sendMsg(String msg) {
 			// 현재 클라이언트에게 문자열 메시지 전송
@@ -324,7 +365,8 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
-		public void parseMsg(String str) {
+		// [수정] throws IOException: 사진은 메시지 뒤에 이어지는 바이트를 여기서 읽어야 하기 때문
+		public void parseMsg(String str) throws IOException {
 			// [수정] StringTokenizer → splitMsg (메시지 안의 '/' 보존, 빈 값으로 인한 예외 방지)
 			String[] parts = splitMsg(str);
 			String protocol = parts[0];
@@ -366,6 +408,9 @@ public class Server2025 extends JFrame implements ActionListener {
 				break;
 			case "Read": // [추가] 읽음 표시
 				handleReadProtocol(message, rest);
+				break;
+			case "SendImage": // [추가] 사진 전송
+				handleSendImageProtocol(message, rest);
 				break;
 			default:
 				log("알 수 없는 프로토콜: " + protocol);
@@ -488,6 +533,35 @@ public class Server2025 extends JFrame implements ActionListener {
 				// 기존: SendMsg/보낸ID/내용 → ChatMsg/번호/안읽은수/보낸ID/내용
 				int[] info = r.newMessage(this);
 				r.broadcastRoomMsg("ChatMsg/" + info[0] + "/" + info[1] + "/" + clientID + "/" + sendMsg);
+			}
+		}
+
+		// [추가] 사진 전송: SendImage/방이름/파일이름 다음에 [길이(int) + 사진 바이트]가 이어서 옴
+		// writeUTF는 한 번에 64KB까지만 보낼 수 있어서, 사진은 글자 메시지 뒤에 바이트로 따로 보냄
+		// → 방 참여자에게 ImageMsg/번호/안읽은수/보낸ID/파일이름 + [길이 + 바이트]
+		private void handleSendImageProtocol(String roomID, String fileName) throws IOException {
+			int length = dis.readInt();
+			if (length <= 0 || length > MAX_IMAGE_BYTES) {
+				// 약속과 다른 크기가 오면 뒤에 오는 데이터를 믿을 수 없으므로 연결을 끊음
+				throw new IOException("사진 크기가 잘못됨: " + length);
+			}
+			byte[] data = new byte[length];
+			dis.readFully(data); // 방 확인보다 먼저 읽어야 다음 메시지와 섞이지 않음
+
+			RoomInfo r = findRoom(roomID);
+			if (r == null || !r.RoomClientVC.contains(this)) {
+				return;
+			}
+			if (!isImage(data)) {
+				sendMsg("ImageFail/사진 파일(png, jpg, gif, bmp)만 보낼 수 있습니다.");
+				return;
+			}
+			String name = cleanFileName(fileName);
+			appendLog(clientID + "님이 사진을 보냄: " + name + " (" + (length / 1024) + "KB)");
+			int[] info = r.newMessage(this); // 사진도 메시지 번호를 받아 읽음 표시가 붙음
+			String header = "ImageMsg/" + info[0] + "/" + info[1] + "/" + clientID + "/" + name;
+			for (ClientInfo c : r.RoomClientVC) {
+				c.sendImage(header, data);
 			}
 		}
 
