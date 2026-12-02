@@ -11,6 +11,7 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
 import java.awt.event.MouseAdapter;
@@ -19,11 +20,17 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Vector;
 
+import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -31,6 +38,7 @@ import javax.swing.DefaultListCellRenderer;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
@@ -38,6 +46,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.border.AbstractBorder;
@@ -78,6 +87,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private JButton themeBtn = new JButton(); // 라이트/다크 전환
 	private JButton loginThemeBtn = new JButton(); // 로그인 창의 라이트/다크 전환
 	private JButton viewModeBtn = new JButton("목록형으로 보기"); // 말풍선 ↔ 목록형 전환
+	private JButton saveChatBtn = new JButton("대화 저장"); // [추가] 대화 내용을 txt 파일로 저장
 	private JLabel myNameLabel = new JLabel(); // 사이드바 위쪽 내 아이디
 	private JLabel roomTitleLabel = new JLabel(); // 채팅창 위쪽 방 이름
 	private JLabel roomCountLabel = new JLabel(); // 방 참여자 수
@@ -297,8 +307,12 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		exitRoomBtn.setFocusable(false);
 		viewModeBtn.putClientProperty("JButton.buttonType", "toolBarButton");
 		viewModeBtn.setFocusable(false);
+		saveChatBtn.putClientProperty("JButton.buttonType", "toolBarButton"); // [추가] 대화 저장 버튼
+		saveChatBtn.setFocusable(false);
+		saveChatBtn.setToolTipText("대화 내용을 txt 파일로 저장 (Ctrl+S)");
 		JPanel headerBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
 		headerBtns.setOpaque(false);
+		headerBtns.add(saveChatBtn);
 		headerBtns.add(viewModeBtn);
 		headerBtns.add(exitRoomBtn);
 		header.add(headerBtns, BorderLayout.EAST);
@@ -353,6 +367,18 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		clientExitBtn.addActionListener(this); // 채팅 종료 버튼 리스너
 		themeBtn.addActionListener(this); // [추가] 테마 전환
 		viewModeBtn.addActionListener(this); // [추가] 말풍선 ↔ 목록형
+		saveChatBtn.addActionListener(this); // [추가] 대화 저장
+		// [추가] Ctrl+S = 대화 저장
+		getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+				.put(KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK), "saveChat");
+		getRootPane().getActionMap().put("saveChat", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				handleSaveChat();
+			}
+		});
 		loginThemeBtn.addActionListener(this);
 
 		// [추가] 창 X 버튼 = 채팅종료 버튼과 똑같이 처리
@@ -747,10 +773,43 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			boolean toBubble = !chatView.isBubbleMode(); // [추가] 말풍선 ↔ 목록형 전환
 			chatView.setBubbleMode(toBubble);
 			viewModeBtn.setText(toBubble ? "목록형으로 보기" : "말풍선으로 보기");
+		} else if (e.getSource() == saveChatBtn) {
+			handleSaveChat(); // [추가] 대화 저장
 		} else if (e.getSource() == themeBtn || e.getSource() == loginThemeBtn) {
 			ChatTheme.toggle(); // [추가] 라이트 ↔ 다크 전환
 			updateThemeButtonText();
 		}
+	}
+
+	// [추가] 대화 내용 저장: 저장할 위치를 고른 뒤 txt 파일로 저장
+	private void handleSaveChat() {
+		if (chatView.getPlainText().isEmpty()) {
+			showErrorMessage("저장할 대화가 없습니다.", "알림");
+			return;
+		}
+		JFileChooser chooser = new JFileChooser();
+		String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmm"));
+		String room = myRoomID.isEmpty() ? "" : myRoomID.replaceAll("[\\\\/:*?\"<>|]", "_") + "_";
+		chooser.setSelectedFile(new File("채팅기록_" + room + now + ".txt"));
+		if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+			return; // 취소
+		}
+		File file = chooser.getSelectedFile();
+		if (!file.getName().toLowerCase().endsWith(".txt")) {
+			file = new File(file.getPath() + ".txt");
+		}
+		try {
+			saveChatTo(file);
+			JOptionPane.showMessageDialog(this, "대화 내용을 저장했습니다.\n" + file.getAbsolutePath(), "저장 완료",
+					JOptionPane.INFORMATION_MESSAGE);
+		} catch (IOException e) {
+			showErrorMessage("저장 중 오류가 발생했습니다: " + e.getMessage(), "오류");
+		}
+	}
+
+	// [추가] 채팅 내용을 UTF-8 텍스트 파일로 저장 (메모장에서 한글이 깨지지 않게)
+	void saveChatTo(File file) throws IOException {
+		Files.write(file.toPath(), chatView.getPlainText().getBytes(StandardCharsets.UTF_8));
 	}
 
 	// [추가] 테마 버튼 글자: 지금이 라이트면 "다크 모드", 다크면 "라이트 모드"

@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -37,6 +38,9 @@ public class Server2025 extends JFrame implements ActionListener {
 
 	// [추가] 아이디 규칙: 한글/영문/숫자/_/- 만, 1~12자 ('/'나 ','가 들어가면 프로토콜이 깨지기 때문)
 	public static final String ID_RULE = "^[가-힣A-Za-z0-9_-]{1,12}$";
+
+	// [추가] 비속어 필터: 채팅, 귓속말, 쪽지에서 아래 단어를 *로 가림 (단어는 자유롭게 추가하면 됨)
+	private static final String[] BAD_WORDS = { "시발", "씨발", "ㅅㅂ", "병신", "ㅂㅅ", "개새끼", "바보", "멍청이", "fuck", "shit" };
 
 	public Server2025() {
 		initGUI(); // GUI 초기화 메서드 호출
@@ -91,6 +95,20 @@ public class Server2025 extends JFrame implements ActionListener {
 			textArea.append(msg + "\n");
 			textArea.setCaretPosition(textArea.getDocument().getLength());
 		});
+	}
+
+	// [추가] 비속어를 같은 길이의 *로 바꿈 (영어는 대소문자 구분 없이)
+	static String filterBadWords(String text) {
+		String result = text;
+		for (String word : BAD_WORDS) {
+			StringBuilder stars = new StringBuilder();
+			for (int i = 0; i < word.length(); i++) {
+				stars.append('*');
+			}
+			result = Pattern.compile(Pattern.quote(word), Pattern.CASE_INSENSITIVE).matcher(result)
+					.replaceAll(stars.toString());
+		}
+		return result;
 	}
 
 	@Override
@@ -362,11 +380,21 @@ public class Server2025 extends JFrame implements ActionListener {
 			return null;
 		}
 
+		// [추가] 비속어 필터를 거친 내용을 돌려주고, 가린 경우 서버 로그에 남김
+		private String censor(String text) {
+			String filtered = filterBadWords(text);
+			if (!filtered.equals(text)) {
+				appendLog("[필터] " + clientID + "님의 메시지에서 비속어를 가렸습니다.");
+			}
+			return filtered;
+		}
+
 		private void handleNoteProtocol(String receiverID, String note) {
 			// Note/받는사람ID/쪽지내용 형식의 프로토콜 처리
 			if (note.isEmpty()) {
 				return; // [추가] 내용이 없으면 무시
 			}
+			note = censor(note); // [추가] 비속어 필터
 			ClientInfo c = findClient(receiverID);
 			if (c != null) {
 				c.sendMsg("Note/" + clientID + "/" + note); // Note/보낸사람ID/쪽지내용
@@ -381,6 +409,7 @@ public class Server2025 extends JFrame implements ActionListener {
 			if (text.isEmpty()) {
 				return;
 			}
+			text = censor(text); // [추가] 비속어 필터
 			ClientInfo c = findClient(receiverID);
 			if (c == null || receiverID.equals(clientID)) {
 				sendMsg("WhisperFail/" + receiverID);
@@ -437,6 +466,7 @@ public class Server2025 extends JFrame implements ActionListener {
 			if (sendMsg.isEmpty()) {
 				return; // [추가] 빈 메시지 무시 (기존: 여기서 예외가 나서 스레드가 죽음)
 			}
+			sendMsg = censor(sendMsg); // [추가] 비속어 필터
 			RoomInfo r = findRoom(roomID);
 			// [추가] 내가 실제로 들어가 있는 방에만 보낼 수 있음
 			if (r != null && r.RoomClientVC.contains(this)) {
