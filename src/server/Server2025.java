@@ -8,7 +8,11 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
@@ -328,8 +332,8 @@ public class Server2025 extends JFrame implements ActionListener {
 			String rest = parts[2]; // 두 번째 인자 (메시지 내용 등)
 
 			// 클라이언트로부터 받은 메시지를 서버 로그에 출력
-			// [추가] 자주 오는 '입력 중' 알림은 로그에 남기지 않음 (로그가 너무 길어짐)
-			if (!protocol.equals("Typing")) {
+			// [추가] 자주 오는 '입력 중', '읽음' 알림은 로그에 남기지 않음 (로그가 너무 길어짐)
+			if (!protocol.equals("Typing") && !protocol.equals("Read")) {
 				appendLog(clientID + " 사용자로부터 수신한 메시지: " + str);
 				System.out.println(clientID + " 사용자로부터 수신한 메시지: " + str);
 			}
@@ -359,6 +363,9 @@ public class Server2025 extends JFrame implements ActionListener {
 				break;
 			case "Typing": // [추가] 입력 중 표시
 				handleTypingProtocol(message, rest);
+				break;
+			case "Read": // [추가] 읽음 표시
+				handleReadProtocol(message, rest);
 				break;
 			default:
 				log("알 수 없는 프로토콜: " + protocol);
@@ -477,8 +484,27 @@ public class Server2025 extends JFrame implements ActionListener {
 			// [추가] 내가 실제로 들어가 있는 방에만 보낼 수 있음
 			if (r != null && r.RoomClientVC.contains(this)) {
 				// 해당 방에 있는 모든 클라이언트에게 메시지 방송
-				r.broadcastRoomMsg("SendMsg/" + clientID + "/" + sendMsg);
+				// [수정] 읽음 표시를 위해 메시지 번호와 안 읽은 사람 수를 붙여서 보냄
+				// 기존: SendMsg/보낸ID/내용 → ChatMsg/번호/안읽은수/보낸ID/내용
+				int[] info = r.newMessage(this);
+				r.broadcastRoomMsg("ChatMsg/" + info[0] + "/" + info[1] + "/" + clientID + "/" + sendMsg);
 			}
+		}
+
+		// [추가] 읽음 처리: Read/방이름/번호 = "그 번호의 메시지까지 다 읽었음"
+		// → 안 읽은 사람 수가 바뀐 메시지마다 방 전체에 ReadCount/번호/남은수
+		private void handleReadProtocol(String roomID, String upTo) {
+			RoomInfo r = findRoom(roomID);
+			if (r == null || !r.RoomClientVC.contains(this)) {
+				return;
+			}
+			int lastRead;
+			try {
+				lastRead = Integer.parseInt(upTo);
+			} catch (NumberFormatException e) {
+				return; // 숫자가 아니면 무시
+			}
+			r.broadcastReadCounts(r.markRead(this, lastRead));
 		}
 
 		// [추가] 입력 중 표시: Typing/방이름/on|off
@@ -532,6 +558,8 @@ public class Server2025 extends JFrame implements ActionListener {
 			r.RoomClientVC.remove(this);
 			// [추가] 입력하던 중에 나가도 '입력 중' 표시가 남지 않도록
 			r.broadcastTyping(this, false);
+			// [추가] 나간 사람은 더 이상 읽을 수 없으므로 안 읽은 사람 수에서 뺌
+			r.broadcastReadCounts(r.markRead(this, Integer.MAX_VALUE));
 			// 방 안의 남은 클라이언트에게 퇴장 메시지 방송
 			r.broadcastRoomMsg("ExitRoomMsg/탈퇴/***" + clientID + "님이 채팅방에서 나갔습니다.********");
 
@@ -588,6 +616,11 @@ public class Server2025 extends JFrame implements ActionListener {
 		private String roomID; // 방 이름(방 ID)
 		private List<ClientInfo> RoomClientVC; // 이 방에 참여 중인 클라이언트 목록
 
+		// [추가] 읽음 표시: 방마다 메시지 번호를 매기고, 번호별로 아직 안 읽은 사람을 기억
+		private int nextMsgId = 1;
+		private final LinkedHashMap<Integer, Set<ClientInfo>> unreadMap = new LinkedHashMap<Integer, Set<ClientInfo>>();
+		private static final int MAX_TRACKED = 300; // 최근 300개 메시지까지만 기억 (메모리 절약)
+
 		public RoomInfo(String roomID, ClientInfo c) {
 			this.roomID = roomID; // 방 이름 설정
 			this.RoomClientVC = new CopyOnWriteArrayList<ClientInfo>(); // [수정] 스레드 안전한 목록
@@ -598,6 +631,37 @@ public class Server2025 extends JFrame implements ActionListener {
 			// 이 방에 속한 모든 클라이언트에게 메시지 방송
 			for (ClientInfo c : RoomClientVC) {
 				c.sendMsg(message);
+			}
+		}
+
+		// [추가] 새 메시지 번호를 만들고, 보낸 사람을 뺀 지금 참여자 전원을 "안 읽음"으로 기록
+		// 돌려주는 값: {메시지 번호, 안 읽은 사람 수}
+		synchronized int[] newMessage(ClientInfo sender) {
+			int id = nextMsgId++;
+			Set<ClientInfo> unread = new HashSet<ClientInfo>(RoomClientVC);
+			unread.remove(sender);
+			unreadMap.put(id, unread);
+			if (unreadMap.size() > MAX_TRACKED) {
+				unreadMap.remove(unreadMap.keySet().iterator().next()); // 가장 오래된 것 삭제
+			}
+			return new int[] { id, unread.size() };
+		}
+
+		// [추가] who가 lastRead번 메시지까지 읽음 → 안 읽은 사람 수가 바뀐 메시지만 {번호 → 남은 수}로 돌려줌
+		synchronized Map<Integer, Integer> markRead(ClientInfo who, int lastRead) {
+			Map<Integer, Integer> changed = new LinkedHashMap<Integer, Integer>();
+			for (Map.Entry<Integer, Set<ClientInfo>> e : unreadMap.entrySet()) {
+				if (e.getKey() <= lastRead && e.getValue().remove(who)) {
+					changed.put(e.getKey(), e.getValue().size());
+				}
+			}
+			return changed;
+		}
+
+		// [추가] 바뀐 안 읽은 사람 수를 방 참여자에게 알림: ReadCount/번호/남은수
+		void broadcastReadCounts(Map<Integer, Integer> changed) {
+			for (Map.Entry<Integer, Integer> e : changed.entrySet()) {
+				broadcastRoomMsg("ReadCount/" + e.getKey() + "/" + e.getValue());
 			}
 		}
 

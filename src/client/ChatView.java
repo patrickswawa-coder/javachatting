@@ -16,7 +16,9 @@ import java.awt.RenderingHints;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -61,14 +63,22 @@ public class ChatView extends JScrollPane {
 		final String text;
 		final boolean mine; // 내가 보낸 메시지인지
 		final LocalTime time;
+		final int msgId; // [추가] 서버가 붙인 메시지 번호 (0이면 번호 없음: 귓속말, 안내)
+		int unread; // [추가] 아직 안 읽은 사람 수
 
 		Message(Type type, String sender, String target, String text, boolean mine) {
+			this(type, sender, target, text, mine, 0, 0);
+		}
+
+		Message(Type type, String sender, String target, String text, boolean mine, int msgId, int unread) {
 			this.type = type;
 			this.sender = sender;
 			this.target = target;
 			this.text = text;
 			this.mine = mine;
 			this.time = LocalTime.now();
+			this.msgId = msgId;
+			this.unread = unread;
 		}
 
 		String timeText() {
@@ -121,6 +131,33 @@ public class ChatView extends JScrollPane {
 	/** 일반 채팅 메시지 */
 	public void addChat(String sender, String text, boolean mine) {
 		add(new Message(Type.CHAT, sender, "", text, mine));
+	}
+
+	/** [추가] 번호가 붙은 채팅 메시지 (읽음 표시용) */
+	public void addChat(String sender, String text, boolean mine, int msgId, int unread) {
+		add(new Message(Type.CHAT, sender, "", text, mine, msgId, unread));
+	}
+
+	/** [추가] 안 읽은 사람 수 갱신 (말풍선 옆 숫자만 바꿈, 다시 그리지 않음) */
+	public void setUnread(int msgId, int count) {
+		for (int i = messages.size() - 1; i >= 0; i--) {
+			Message m = messages.get(i);
+			if (m.msgId == msgId) {
+				m.unread = count;
+				bubbleList.updateUnread(m);
+				return;
+			}
+		}
+	}
+
+	/** [추가] 안 읽은 사람 수 (테스트용) */
+	public int getUnread(int msgId) {
+		for (Message m : messages) {
+			if (m.msgId == msgId) {
+				return m.unread;
+			}
+		}
+		return -1;
 	}
 
 	/** 귓속말. sentByMe가 true면 "나 → target", 아니면 "sender → 나" */
@@ -211,7 +248,7 @@ public class ChatView extends JScrollPane {
 
 	private void rerender() {
 		if (bubbleMode) {
-			bubbleList.removeAll();
+			bubbleList.clearRows();
 			Message prev = null;
 			for (Message m : messages) {
 				bubbleList.addMessage(m, prev);
@@ -319,6 +356,7 @@ public class ChatView extends JScrollPane {
 		private static final int AVATAR = 34;
 
 		private int lastWidth = -1;
+		private final Map<Integer, JLabel> unreadLabels = new HashMap<>(); // [추가] 메시지 번호 → 안 읽은 수 라벨
 
 		BubbleList() {
 			setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -387,7 +425,7 @@ public class ChatView extends JScrollPane {
 				col.add(Box.createVerticalStrut(3));
 			}
 			Line line = new Line(Component.RIGHT_ALIGNMENT);
-			line.add(timeLabel(m));
+			line.add(metaColumn(m, Component.RIGHT_ALIGNMENT)); // [수정] 시간 → 안 읽은 수 + 시간
 			line.add(Box.createHorizontalStrut(6));
 			line.add(new Bubble(m.text, whisper ? Bubble.WHISPER : Bubble.MINE, this));
 			col.add(line);
@@ -418,7 +456,7 @@ public class ChatView extends JScrollPane {
 			Line line = new Line(Component.LEFT_ALIGNMENT);
 			line.add(new Bubble(m.text, whisper ? Bubble.WHISPER : Bubble.OTHER, this));
 			line.add(Box.createHorizontalStrut(6));
-			line.add(timeLabel(m));
+			line.add(metaColumn(m, Component.LEFT_ALIGNMENT)); // [수정] 시간 → 안 읽은 수 + 시간
 			col.add(line);
 			row.add(col);
 			row.add(Box.createHorizontalGlue());
@@ -431,6 +469,44 @@ public class ChatView extends JScrollPane {
 			l.setFont(l.getFont().deriveFont(Font.BOLD, l.getFont().getSize2D() - 1f));
 			l.setAlignmentX(alignX);
 			return l;
+		}
+
+		// [추가] 말풍선 옆 [안 읽은 수 / 시간] 묶음 (카톡처럼 숫자는 시간 위, 모두 읽으면 숫자가 사라짐)
+		private JComponent metaColumn(Message m, float alignX) {
+			if (m.msgId <= 0) {
+				return timeLabel(m); // 번호 없는 메시지(귓속말 등)는 시간만
+			}
+			Column col = new Column(alignX);
+			col.setAlignmentY(Component.BOTTOM_ALIGNMENT);
+			JLabel unread = new JLabel(unreadText(m));
+			unread.setForeground(ChatTheme.accent());
+			unread.setFont(unread.getFont().deriveFont(Font.BOLD, unread.getFont().getSize2D() - 2f));
+			unread.setAlignmentX(alignX);
+			unreadLabels.put(m.msgId, unread);
+			JLabel time = timeLabel(m);
+			time.setAlignmentX(alignX);
+			col.add(unread);
+			col.add(time);
+			return col;
+		}
+
+		private static String unreadText(Message m) {
+			return m.unread > 0 ? String.valueOf(m.unread) : " ";
+		}
+
+		// [추가] 숫자 라벨만 바꿈
+		void updateUnread(Message m) {
+			JLabel l = unreadLabels.get(m.msgId);
+			if (l != null) {
+				l.setText(unreadText(m));
+				l.repaint();
+			}
+		}
+
+		// [추가] 모든 줄을 지울 때 숫자 라벨 목록도 비움
+		void clearRows() {
+			unreadLabels.clear();
+			removeAll();
 		}
 
 		private static JLabel timeLabel(Message m) {

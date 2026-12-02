@@ -121,6 +121,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private Timer typingStopTimer; // 3초 동안 입력이 없으면 "입력 끝"을 보냄
 	private boolean typingCheckQueued = false; // 입력창 변경을 모아서 한 번만 확인
 
+	// [추가] 읽음 표시
+	private int lastReceivedMsgId = 0; // 지금 방에서 받은 가장 큰 메시지 번호
+	private int lastReadSentId = 0; // 서버에 "여기까지 읽음"으로 알린 번호
+
 	public Client2025() {
 		initializeLoginGUI();
 		initializeMainGUI();
@@ -384,6 +388,13 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		clientExitBtn.addActionListener(this); // 채팅 종료 버튼 리스너
 		themeBtn.addActionListener(this); // [추가] 테마 전환
 		viewModeBtn.addActionListener(this); // [추가] 말풍선 ↔ 목록형
+		// [추가] 창이 다시 앞으로 오면, 그동안 온 메시지를 읽음 처리
+		this.addWindowFocusListener(new WindowAdapter() {
+			@Override
+			public void windowGainedFocus(WindowEvent e) {
+				sendReadIfActive();
+			}
+		});
 		// [추가] 입력 중 표시: 글자를 입력하면 "on", 3초 동안 입력이 없거나 전송/삭제하면 "off"
 		typingStopTimer = new Timer(3000, e -> setTyping(false));
 		typingStopTimer.setRepeats(false);
@@ -616,6 +627,25 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			showErrorMessage("채팅방에 참여할 수 없습니다.", "알림");
 			break;
 
+		case "ChatMsg": { // [추가] 번호가 붙은 채팅 메시지: ChatMsg/번호/안읽은수/보낸ID/내용
+			String[] p = msg.split("/", 5);
+			if (p.length < 5) {
+				break;
+			}
+			int msgId = Integer.parseInt(p[1]);
+			String sender = p[3];
+			chatView.addChat(sender, p[4], sender.equals(clientID), msgId, Integer.parseInt(p[2]));
+			typingUsers.remove(sender); // 메시지를 보냈으면 입력 중 표시 지움
+			updateTypingLabel();
+			lastReceivedMsgId = Math.max(lastReceivedMsgId, msgId);
+			sendReadIfActive(); // 창을 보고 있으면 바로 읽음 처리
+			break;
+		}
+
+		case "ReadCount": // [추가] 안 읽은 사람 수 갱신: ReadCount/번호/남은수
+			chatView.setUnread(Integer.parseInt(message), Integer.parseInt(rest));
+			break;
+
 		case "SendMsg": // 채팅 메시지 수신 처리
 			chatView.addChat(message, rest, message.equals(clientID)); // 채팅창에 메시지 추가
 			typingUsers.remove(message); // [추가] 메시지를 보냈으면 입력 중 표시 지움
@@ -693,6 +723,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		myRoomID = roomName; // 현재 방 이름 설정
 		typingUsers.clear(); // [추가] 방을 옮기면 입력 중 표시 초기화
 		updateTypingLabel();
+		lastReceivedMsgId = 0; // [추가] 메시지 번호는 방마다 따로 매겨짐
+		lastReadSentId = 0;
 		chatView.clear(); // 새 방에 들어가면 채팅창 비우기
 		setRoomControls(true);
 		setTitle("Java Chat - " + clientID + " | " + myRoomID); // 타이틀 업데이트
@@ -828,6 +860,14 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		} else if (e.getSource() == themeBtn || e.getSource() == loginThemeBtn) {
 			ChatTheme.toggle(); // [추가] 라이트 ↔ 다크 전환
 			updateThemeButtonText();
+		}
+	}
+
+	// [추가] 창을 보고 있을 때만 "여기까지 읽음"을 서버에 알림 (창이 뒤에 있으면 앞으로 올 때 알림)
+	private void sendReadIfActive() {
+		if (isActive() && !myRoomID.isEmpty() && lastReceivedMsgId > lastReadSentId) {
+			lastReadSentId = lastReceivedMsgId;
+			sendMsg("Read/" + myRoomID + "/" + lastReadSentId);
 		}
 	}
 
