@@ -1,32 +1,46 @@
 package client;
 
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.GridLayout;
+import java.awt.Insets;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
-import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Vector;
 
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.border.AbstractBorder;
 import javax.swing.border.EmptyBorder;
 
 public class Client2025 extends JFrame implements ActionListener, KeyListener {
@@ -34,8 +48,6 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 	// [추가] 아이디 규칙 (서버와 동일): 한글/영문/숫자/_/- 만, 1~12자
 	private static final String ID_RULE = "^[가-힣A-Za-z0-9_-]{1,12}$";
-	// [추가] 메시지 시간 표시 형식
-	private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm");
 
 	// Login GUI 변수
 	private JFrame loginGUI = new JFrame("로그인"); // 로그인 창 프레임
@@ -47,21 +59,29 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private JButton loginBtn; // 로그인 버튼
 	private String serverIP; // 서버 IP 주소
 	private int serverPort; // 서버 포트 번호
-	private String clientID; // 클라이언트 ID (사용자 이름)
+	private String clientID = ""; // 클라이언트 ID (사용자 이름)
 
 	// Main GUI 변수
-	private JPanel contentPane;
 	private JList<String> clientJlist = new JList<>(); // 전체 접속자 명단, 첫번째는 자기 자신 //11-20
 	private JList<String> roomJlist = new JList<>(); // 11-21
 	private JList<String> roomMemberJlist = new JList<>(); // [추가] 현재 채팅방 참여자 명단
 	private JTextField msg_tf;
-	private JTextArea chatArea = new JTextArea(); // 채팅창 변수
-	private JButton noteBtn = new JButton("쪽지 보내기"); // 11-27
-	private JButton joinRoomBtn = new JButton("채팅방 참여");
-	private JButton createRoomBtn = new JButton("방 만들기");
-	private JButton sendBtn = new JButton("전송");
-	private JButton exitRoomBtn = new JButton("탈퇴");
-	private JButton clientExitBtn = new JButton("채팅종료");
+	private ChatView chatView = new ChatView(); // [수정] JTextArea → ChatView (닉네임 색상, 시간, 귓속말/안내 구분)
+	private JButton noteBtn = new JButton("쪽지"); // 11-27
+	private JButton joinRoomBtn = new JButton("참여");
+	private JButton createRoomBtn = new JButton("새 방");
+	private JButton sendBtn = new AccentButton("전송"); // [수정] 강조색 버튼
+	private JButton exitRoomBtn = new JButton("나가기");
+	private JButton clientExitBtn = new JButton("채팅 종료");
+
+	// [추가] 디자인용 화면 요소
+	private JButton themeBtn = new JButton(); // 라이트/다크 전환
+	private JButton loginThemeBtn = new JButton(); // 로그인 창의 라이트/다크 전환
+	private JLabel myNameLabel = new JLabel(); // 사이드바 위쪽 내 아이디
+	private JLabel roomTitleLabel = new JLabel(); // 채팅창 위쪽 방 이름
+	private JLabel roomCountLabel = new JLabel(); // 방 참여자 수
+	private JLabel clientCountLabel = new JLabel("접속자"); // 접속자 수
+	private JLabel roomListLabel = new JLabel("채팅방"); // 방 개수
 
 	// 클라이언트 관리
 	private Vector<String> clientVC = new Vector<>(); // 전체 접속자 ID 목록
@@ -84,138 +104,234 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		addActionListeners(); // 11-13
 	}
 
+	// ===================== 로그인 화면 =====================
+	// [수정] 좌표 고정(null layout) → BoxLayout으로 세로 정렬, 테마 적용
 	void initializeLoginGUI() {
-		loginGUI.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE); // 1
-		loginGUI.setBounds(100, 100, 385, 541); // 1
+		loginGUI.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+		loginGUI.setSize(380, 600);
+		loginGUI.setLocationRelativeTo(null);
+		loginGUI.setResizable(false);
+
 		loginJpanel = new JPanel();
-		loginJpanel.setBorder(new EmptyBorder(5, 5, 5, 5));
+		loginJpanel.setBorder(new EmptyBorder(24, 32, 20, 32));
+		loginJpanel.setLayout(new BoxLayout(loginJpanel, BoxLayout.Y_AXIS));
+		loginGUI.setContentPane(loginJpanel);
 
-		loginGUI.setContentPane(loginJpanel); // 1
-		loginJpanel.setLayout(null);
+		ImageIcon im = new ImageIcon("images/다람쥐.jpg");
+		img_Label = new JLabel(im);
+		img_Label.setAlignmentX(Component.LEFT_ALIGNMENT);
+		JPanel imgRow = row(img_Label);
+		imgRow.setLayout(new FlowLayout(FlowLayout.CENTER, 0, 0));
+		loginJpanel.add(imgRow);
+		loginJpanel.add(Box.createVerticalStrut(18));
 
-		JLabel lblNewLabel = new JLabel("Server IP");
-		lblNewLabel.setFont(new Font("굴림", Font.BOLD, 20));
-		lblNewLabel.setBounds(12, 244, 113, 31);
-		loginJpanel.add(lblNewLabel);
+		JLabel title = new JLabel("Java Chat");
+		title.putClientProperty("FlatLaf.styleClass", "h1");
+		loginJpanel.add(row(title));
+		JLabel subtitle = new JLabel("서버에 접속해서 대화를 시작하세요");
+		subtitle.putClientProperty("FlatLaf.styleClass", "small");
+		loginJpanel.add(row(subtitle));
+		loginJpanel.add(Box.createVerticalStrut(20));
 
-		serverIP_tf = new JTextField();
-		serverIP_tf.setBounds(135, 245, 221, 33);
-		serverIP_tf.setText("127.0.0.1"); // 기본 IP 주소 설정
-		loginJpanel.add(serverIP_tf);
-		serverIP_tf.setColumns(10);
-
-		JLabel lblServerPort = new JLabel("서버 포트");
-		lblServerPort.setFont(new Font("굴림", Font.BOLD, 20));
-		lblServerPort.setBounds(12, 314, 113, 31);
-		loginJpanel.add(lblServerPort);
-
-		serverPort_tf = new JTextField();
-		serverPort_tf.setColumns(10);
-		serverPort_tf.setBounds(135, 312, 221, 33);
-		serverPort_tf.setText("12345"); // 기본 포트 번호 설정
-		loginJpanel.add(serverPort_tf);
-
-		JLabel lblId = new JLabel("ID");
-		lblId.setFont(new Font("굴림", Font.BOLD, 20));
-		lblId.setBounds(12, 376, 113, 31);
-		loginJpanel.add(lblId);
-
+		serverIP_tf = new JTextField("127.0.0.1"); // 기본 IP 주소 설정
+		serverPort_tf = new JTextField("12345"); // 기본 포트 번호 설정
 		clientID_tf = new JTextField();
-		clientID_tf.setColumns(10);
-		clientID_tf.setBounds(135, 377, 221, 33);
-		clientID_tf.setToolTipText("한글/영문/숫자/_/- 1~12자"); // [추가] 아이디 규칙 안내
-		loginJpanel.add(clientID_tf);
+		clientID_tf.putClientProperty("JTextField.placeholderText", "한글/영문/숫자 1~12자");
 
-		loginBtn = new JButton("Login"); // 11-13
-		loginBtn.setFont(new Font("굴림", Font.BOLD, 20));
-		loginBtn.setBounds(12, 450, 344, 44);
+		loginJpanel.add(formField("서버 IP", serverIP_tf));
+		loginJpanel.add(formField("서버 포트", serverPort_tf));
+		loginJpanel.add(formField("아이디", clientID_tf));
+		loginJpanel.add(Box.createVerticalStrut(10));
+
+		loginBtn = new AccentButton("로그인"); // 11-13 [수정] 강조색 버튼
+		loginBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
+		loginBtn.setPreferredSize(new Dimension(300, 40));
+		loginBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
 		loginJpanel.add(loginBtn);
 
-		try {
-			ImageIcon im = new ImageIcon("images/다람쥐.jpg");
-			img_Label = new JLabel(im);
-			img_Label.setBounds(12, 23, 344, 154);
-			loginJpanel.add(img_Label);
-		} catch (Exception e) {
-			JOptionPane.showMessageDialog(this, "이미지 로딩 중 오류 발생.", "오류", JOptionPane.ERROR_MESSAGE);
-		}
+		loginJpanel.add(Box.createVerticalGlue());
+		loginThemeBtn.putClientProperty("JButton.buttonType", "toolBarButton");
+		updateThemeButtonText();
+		JPanel bottom = row(loginThemeBtn);
+		bottom.setLayout(new FlowLayout(FlowLayout.CENTER, 0, 0));
+		loginJpanel.add(bottom);
 
-		loginGUI.getRootPane().setDefaultButton(loginBtn); // [추가] 로그인 창에서 Enter로 로그인
+		loginGUI.getRootPane().setDefaultButton(loginBtn); // [추가] Enter로 로그인 (기본 버튼은 강조색으로 표시됨)
 		loginGUI.setVisible(true); // 로그인 창 표시
+		clientID_tf.requestFocusInWindow();
 	}
 
+	// 라벨 + 입력칸 묶음
+	private JPanel formField(String label, JTextField field) {
+		JPanel p = new JPanel();
+		p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+		p.setAlignmentX(Component.LEFT_ALIGNMENT);
+		JLabel l = new JLabel(label);
+		l.putClientProperty("FlatLaf.styleClass", "small");
+		l.setAlignmentX(Component.LEFT_ALIGNMENT);
+		field.setAlignmentX(Component.LEFT_ALIGNMENT);
+		field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+		field.setPreferredSize(new Dimension(300, 36));
+		p.add(l);
+		p.add(Box.createVerticalStrut(4));
+		p.add(field);
+		p.add(Box.createVerticalStrut(12));
+		p.setMaximumSize(new Dimension(Integer.MAX_VALUE, p.getPreferredSize().height));
+		return p;
+	}
+
+	// 한 줄을 왼쪽 정렬로 차지하는 패널
+	private static JPanel row(JComponent c) {
+		JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+		p.setOpaque(false);
+		p.setAlignmentX(Component.LEFT_ALIGNMENT);
+		p.add(c);
+		p.setMaximumSize(new Dimension(Integer.MAX_VALUE, c.getPreferredSize().height + 2));
+		return p;
+	}
+
+	// ===================== 메인 채팅 화면 =====================
+	// [수정] 좌표 고정(null layout) → BorderLayout
+	// 왼쪽: 사이드바(내 정보, 채팅방, 접속자) / 가운데: 채팅 / 오른쪽: 방 참여자
+	// 창 크기를 바꾸면 채팅 영역이 같이 늘어남
 	void initializeMainGUI() {
 		// [수정] X 버튼으로 닫아도 서버에 종료를 알리고 끝내도록 직접 처리
 		setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
-		setBounds(600, 100, 630, 460); // [수정] 오른쪽에 방 참여자 목록을 넣기 위해 너비 확장
-		contentPane = new JPanel();
-		contentPane.setBorder(new EmptyBorder(5, 5, 5, 5));
-		setContentPane(contentPane);
-		contentPane.setLayout(null);
+		setSize(940, 620);
+		setMinimumSize(new Dimension(760, 480));
+		setLocationRelativeTo(null);
 
-		JLabel 접속자 = new JLabel("전체 접속자");
-		접속자.setBounds(12, 20, 73, 15);
-		contentPane.add(접속자);
+		JPanel root = new JPanel(new BorderLayout());
+		setContentPane(root);
+		root.add(buildSidebar(), BorderLayout.WEST);
+		root.add(buildChatPanel(), BorderLayout.CENTER);
+		root.add(buildMemberPanel(), BorderLayout.EAST);
 
-		// [수정] 목록이 길어지면 스크롤되도록 JScrollPane에 넣음
-		JScrollPane clientScroll = new JScrollPane(clientJlist);
-		clientScroll.setBounds(12, 45, 108, 107);
-		contentPane.add(clientScroll);
-
-		clientExitBtn.setBounds(12, 162, 108, 23);
-		contentPane.add(clientExitBtn);
-
-		noteBtn.setBounds(12, 192, 108, 23);
-		contentPane.add(noteBtn);
-
-		JLabel 채팅방 = new JLabel("채팅방목록");
-		채팅방.setBounds(12, 225, 97, 15);
-		contentPane.add(채팅방);
-
-		JScrollPane roomScroll = new JScrollPane(roomJlist); // [수정] 스크롤 추가
-		roomScroll.setBounds(12, 240, 108, 107);
-		contentPane.add(roomScroll);
-
-		joinRoomBtn.setBounds(6, 357, 60, 23);
-		contentPane.add(joinRoomBtn);
-		joinRoomBtn.setEnabled(false); // 초기 비활성화
-
-		exitRoomBtn.setBounds(68, 357, 60, 23);
-		contentPane.add(exitRoomBtn);
-		exitRoomBtn.setEnabled(false); // 초기 비활성화
-
-		createRoomBtn.setBounds(12, 386, 108, 23);
-		contentPane.add(createRoomBtn);
-
-		JScrollPane scrollPane = new JScrollPane();
-		scrollPane.setBounds(142, 16, 340, 363);
-		contentPane.add(scrollPane);
-		scrollPane.setViewportView(chatArea); // JTextArea를 스크롤 패인에 추가
-		chatArea.setEditable(false); // 채팅 영역 편집 불가 설정
-		chatArea.setLineWrap(true); // [추가] 긴 메시지 자동 줄바꿈
-		chatArea.setWrapStyleWord(true);
-
-		msg_tf = new JTextField();
-		msg_tf.setBounds(144, 387, 268, 21);
-		contentPane.add(msg_tf);
-		msg_tf.setColumns(10);
-		msg_tf.setEditable(false); // 초기 편집 불가
-		msg_tf.setToolTipText("귓속말: /w 아이디 내용"); // [추가] 귓속말 사용법 안내
-
-		sendBtn.setBounds(412, 386, 70, 23);
-		contentPane.add(sendBtn);
-		sendBtn.setEnabled(false); // 초기 비활성화
-
-		// [추가] 방 참여자 목록
-		JLabel 참여자 = new JLabel("방 참여자");
-		참여자.setBounds(494, 20, 100, 15);
-		contentPane.add(참여자);
-
-		JScrollPane memberScroll = new JScrollPane(roomMemberJlist);
-		memberScroll.setBounds(494, 45, 108, 334);
-		contentPane.add(memberScroll);
-
+		updateRoomHeader();
+		setRoomControls(false);
 		this.setVisible(false); // 메인 창은 로그인 성공 후 표시
+	}
+
+	private JPanel buildSidebar() {
+		JPanel side = new SidebarPanel(new BorderLayout());
+		side.setPreferredSize(new Dimension(230, 0));
+		side.setBorder(new LineBorder(false, false, false, true, new Insets(14, 12, 12, 12)));
+
+		// 위: 내 아이디 + 테마 전환
+		JPanel me = new JPanel(new BorderLayout(8, 0));
+		me.setOpaque(false);
+		myNameLabel.setIconTextGap(10);
+		myNameLabel.putClientProperty("FlatLaf.styleClass", "h4");
+		me.add(myNameLabel, BorderLayout.CENTER);
+		themeBtn.putClientProperty("JButton.buttonType", "toolBarButton");
+		themeBtn.setFocusable(false);
+		me.add(themeBtn, BorderLayout.EAST);
+		me.setBorder(new EmptyBorder(0, 2, 12, 0));
+		side.add(me, BorderLayout.NORTH);
+
+		// 가운데: 채팅방 목록, 접속자 목록
+		JPanel lists = new JPanel(new GridLayout(2, 1, 0, 14));
+		lists.setOpaque(false);
+		lists.add(listSection(roomListLabel, roomJlist, createRoomBtn, joinRoomBtn));
+		lists.add(listSection(clientCountLabel, clientJlist, noteBtn));
+		side.add(lists, BorderLayout.CENTER);
+
+		// 아래: 채팅 종료
+		clientExitBtn.putClientProperty("JButton.buttonType", "borderless");
+		JPanel bottom = new JPanel(new BorderLayout());
+		bottom.setOpaque(false);
+		bottom.setBorder(new EmptyBorder(10, 0, 0, 0));
+		bottom.add(clientExitBtn, BorderLayout.CENTER);
+		side.add(bottom, BorderLayout.SOUTH);
+
+		roomJlist.setCellRenderer(new ItemRenderer(ItemRenderer.ROOM));
+		clientJlist.setCellRenderer(new ItemRenderer(ItemRenderer.USER));
+		return side;
+	}
+
+	// 제목 + 작은 버튼들 + 목록
+	private JPanel listSection(JLabel title, JList<String> list, JButton... buttons) {
+		JPanel section = new JPanel(new BorderLayout(0, 6));
+		section.setOpaque(false);
+
+		JPanel header = new JPanel(new BorderLayout());
+		header.setOpaque(false);
+		title.putClientProperty("FlatLaf.styleClass", "small");
+		title.setBorder(new EmptyBorder(0, 4, 0, 0));
+		header.add(title, BorderLayout.WEST);
+		JPanel btns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 2, 0));
+		btns.setOpaque(false);
+		for (JButton b : buttons) {
+			b.putClientProperty("JButton.buttonType", "toolBarButton");
+			b.putClientProperty("FlatLaf.styleClass", "small");
+			b.setFocusable(false);
+			btns.add(b);
+		}
+		header.add(btns, BorderLayout.EAST);
+		section.add(header, BorderLayout.NORTH);
+
+		list.setOpaque(false);
+		list.setFixedCellHeight(34);
+		JScrollPane sp = new JScrollPane(list);
+		sp.setOpaque(false);
+		sp.getViewport().setOpaque(false);
+		sp.setBorder(BorderFactory.createEmptyBorder());
+		section.add(sp, BorderLayout.CENTER);
+		return section;
+	}
+
+	private JPanel buildChatPanel() {
+		JPanel chat = new JPanel(new BorderLayout());
+
+		// 위: 방 이름, 참여자 수, 나가기 버튼
+		JPanel header = new JPanel(new BorderLayout());
+		header.setBorder(new LineBorder(false, false, true, false, new Insets(12, 18, 12, 14)));
+		JPanel titles = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+		titles.setOpaque(false);
+		roomTitleLabel.putClientProperty("FlatLaf.styleClass", "h3");
+		roomCountLabel.setBorder(new EmptyBorder(0, 10, 0, 0));
+		titles.add(roomTitleLabel);
+		titles.add(roomCountLabel);
+		header.add(titles, BorderLayout.CENTER);
+		exitRoomBtn.setFocusable(false);
+		header.add(exitRoomBtn, BorderLayout.EAST);
+		chat.add(header, BorderLayout.NORTH);
+
+		// 가운데: 채팅 내용
+		chat.add(chatView, BorderLayout.CENTER);
+
+		// 아래: 입력창 + 전송
+		JPanel input = new JPanel(new BorderLayout(8, 0));
+		input.setBorder(new LineBorder(true, false, false, false, new Insets(12, 16, 14, 16)));
+		msg_tf = new JTextField();
+		msg_tf.putClientProperty("JTextField.showClearButton", true);
+		msg_tf.setPreferredSize(new Dimension(100, 38));
+		input.add(msg_tf, BorderLayout.CENTER);
+		sendBtn.setPreferredSize(new Dimension(76, 38));
+		input.add(sendBtn, BorderLayout.EAST);
+		chat.add(input, BorderLayout.SOUTH);
+		return chat;
+	}
+
+	private JPanel buildMemberPanel() {
+		JPanel panel = new SidebarPanel(new BorderLayout(0, 6));
+		panel.setPreferredSize(new Dimension(170, 0));
+		panel.setBorder(new LineBorder(false, true, false, false, new Insets(16, 10, 12, 10)));
+		JLabel title = new JLabel("방 참여자");
+		title.putClientProperty("FlatLaf.styleClass", "small");
+		title.setBorder(new EmptyBorder(0, 4, 4, 0));
+		panel.add(title, BorderLayout.NORTH);
+
+		roomMemberJlist.setOpaque(false);
+		roomMemberJlist.setFixedCellHeight(34);
+		roomMemberJlist.setCellRenderer(new ItemRenderer(ItemRenderer.MEMBER));
+		roomMemberJlist.setFocusable(false);
+		JScrollPane sp = new JScrollPane(roomMemberJlist);
+		sp.setOpaque(false);
+		sp.getViewport().setOpaque(false);
+		sp.setBorder(BorderFactory.createEmptyBorder());
+		panel.add(sp, BorderLayout.CENTER);
+		return panel;
 	}
 
 	// 이벤트 리스너 등록
@@ -228,12 +344,24 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		exitRoomBtn.addActionListener(this); // 채팅방 탈퇴 버튼 리스너
 		msg_tf.addKeyListener(this); // 메시지 입력 필드 키보드 리스너 (Enter 처리용)
 		clientExitBtn.addActionListener(this); // 채팅 종료 버튼 리스너
+		themeBtn.addActionListener(this); // [추가] 테마 전환
+		loginThemeBtn.addActionListener(this);
 
 		// [추가] 창 X 버튼 = 채팅종료 버튼과 똑같이 처리
 		this.addWindowListener(new WindowAdapter() {
 			@Override
 			public void windowClosing(WindowEvent e) {
 				handleClientExitButtonClick();
+			}
+		});
+
+		// [추가] 채팅방 목록에서 더블클릭하면 바로 참여
+		roomJlist.addMouseListener(new MouseAdapter() {
+			@Override
+			public void mouseClicked(MouseEvent e) {
+				if (e.getClickCount() == 2 && myRoomID.isEmpty()) {
+					handleJoinRoomButtonClick();
+				}
 			}
 		});
 	}
@@ -304,7 +432,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		clientVC.add(clientID); // 접속자 목록에 본인 ID 추가
 		refreshClientJList();
-		setTitle("사용자: " + clientID); // 창 제목 설정
+		setTitle("Java Chat - " + clientID); // 창 제목 설정
+		myNameLabel.setText(clientID);
+		myNameLabel.setIcon(new AvatarIcon(clientID, 32));
+		chatView.addSystem(clientID + "님, 환영합니다. 왼쪽에서 채팅방을 만들거나 참여해 보세요.");
 
 		// 서버로부터 메시지를 계속 수신하는 별도 스레드 시작
 		new Thread(new Runnable() {
@@ -380,15 +511,15 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "Whisper": // [추가] 귓속말 받음
-			appendToChatArea("[귓속말] " + message + " → 나: " + rest);
+			chatView.addWhisper(message, clientID, rest, false);
 			break;
 
 		case "WhisperSent": // [추가] 내가 보낸 귓속말 확인
-			appendToChatArea("[귓속말] 나 → " + message + ": " + rest);
+			chatView.addWhisper(clientID, message, rest, true);
 			break;
 
 		case "WhisperFail": // [추가] 귓속말 대상 없음
-			appendSystemMessage(message + "님에게 귓속말을 보낼 수 없습니다. (접속 중인 다른 사용자만 가능)");
+			chatView.addSystem(message + "님에게 귓속말을 보낼 수 없습니다. (접속 중인 다른 사용자만 가능)");
 			break;
 
 		case "CreateRoom":
@@ -417,7 +548,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "SendMsg": // 채팅 메시지 수신 처리
-			appendToChatArea(message + ": " + rest); // 채팅창에 메시지 추가
+			chatView.addChat(message, rest, message.equals(clientID)); // 채팅창에 메시지 추가
 			break;
 
 		case "RoomMembers": // [추가] 방 참여자 목록 갱신
@@ -468,6 +599,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 클라이언트 JList 화면 갱신
 	private void refreshClientJList() {
 		clientJlist.setListData(clientVC);
+		clientCountLabel.setText("접속자 " + clientVC.size());
 	}
 
 	// 방 생성 성공 시 처리
@@ -479,13 +611,35 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// [추가] 방에 들어갔을 때 버튼/입력창 상태 변경 (방 만들기, 방 참여 공통)
 	private void enterRoomState(String roomName) {
 		myRoomID = roomName; // 현재 방 이름 설정
-		joinRoomBtn.setEnabled(false); // 참여 버튼 비활성화
-		createRoomBtn.setEnabled(false); // 방 생성 버튼 비활성화
-		exitRoomBtn.setEnabled(true); // 퇴장 버튼 활성화
-		msg_tf.setEditable(true); // 메시지 입력 가능
-		sendBtn.setEnabled(true); // 전송 버튼 활성화
-		setTitle("사용자: " + clientID + " | 채팅방: " + myRoomID); // 타이틀 업데이트
+		chatView.clear(); // 새 방에 들어가면 채팅창 비우기
+		setRoomControls(true);
+		setTitle("Java Chat - " + clientID + " | " + myRoomID); // 타이틀 업데이트
+		updateRoomHeader();
+		roomJlist.repaint(); // 현재 방 굵게 표시
 		msg_tf.requestFocus();
+	}
+
+	// [추가] 방에 있을 때/없을 때 버튼과 입력창 상태
+	private void setRoomControls(boolean inRoom) {
+		joinRoomBtn.setEnabled(!inRoom && roomClientVC.size() > 0);
+		createRoomBtn.setEnabled(!inRoom);
+		exitRoomBtn.setVisible(inRoom);
+		msg_tf.setEditable(inRoom);
+		sendBtn.setEnabled(inRoom);
+		msg_tf.putClientProperty("JTextField.placeholderText",
+				inRoom ? "메시지 입력  ·  귓속말: /w 아이디 내용" : "채팅방에 들어가면 메시지를 보낼 수 있어요");
+		msg_tf.repaint();
+	}
+
+	// [추가] 채팅창 위쪽 방 이름 / 참여자 수 갱신
+	private void updateRoomHeader() {
+		if (myRoomID.isEmpty()) {
+			roomTitleLabel.setText("채팅방에 참여하지 않음");
+			roomCountLabel.setText("");
+		} else {
+			roomTitleLabel.setText("# " + myRoomID);
+			roomCountLabel.setText(roomMemberVC.size() > 0 ? roomMemberVC.size() + "명" : "");
+		}
 	}
 
 	// 방 목록(Vector)에 방 이름 추가 및 참여 버튼 활성화
@@ -496,12 +650,13 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		if (!roomClientVC.contains(roomName)) { // [추가] 중복 추가 방지
 			roomClientVC.add(roomName); // 방 이름 추가
 		}
-		roomJlist.setListData(roomClientVC); // 방 목록 화면 갱신
+		refreshRoomJlist(); // 방 목록 화면 갱신
 	}
 
 	// 방 JList 화면 갱신
 	private void refreshRoomJlist() {
 		roomJlist.setListData(roomClientVC);
+		roomListLabel.setText("채팅방 " + roomClientVC.size());
 	}
 
 	// 방 참여 성공 시 처리
@@ -521,6 +676,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			roomMemberVC.addAll(Arrays.asList(members.split(",")));
 		}
 		roomMemberJlist.setListData(roomMemberVC);
+		updateRoomHeader();
 	}
 
 	// 클라이언트 목록(Vector)에서 ID 제거
@@ -544,7 +700,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 서버에서 방이 삭제되었을 때 처리
 	private void handleRoomOut(String roomName) {
 		roomClientVC.remove(roomName); // 방 목록에서 지정된 방 제거
-		roomJlist.setListData(roomClientVC);
+		refreshRoomJlist();
 		if (roomClientVC.isEmpty()) {
 			joinRoomBtn.setEnabled(false);// 방이 없을 때 참여 버튼 비활성화.
 		}
@@ -554,16 +710,9 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		JOptionPane.showMessageDialog(this.isVisible() ? this : loginGUI, message, title, JOptionPane.ERROR_MESSAGE);
 	}
 
-	// 채팅창에 메시지 추가. [수정] 앞에 시간 표시 + 자동 스크롤
-	private void appendToChatArea(String message) {
-		String time = LocalTime.now().format(TIME_FORMAT);
-		chatArea.append("[" + time + "] " + message + "\n");
-		chatArea.setCaretPosition(chatArea.getDocument().getLength());
-	}
-
-	// [추가] 입장/퇴장 같은 안내 메시지
+	// [추가] 입장/퇴장 같은 안내 메시지 (서버가 붙이는 *** 장식은 떼고 표시)
 	private void appendSystemMessage(String message) {
-		appendToChatArea("※ " + message.replace("*", "").trim());
+		chatView.addSystem(message.replace("*", "").trim());
 	}
 
 	// 액션 이벤트 처리 (버튼 클릭)
@@ -586,22 +735,32 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		} else if (e.getSource() == exitRoomBtn) {
 			System.out.println("채팅방 탈퇴 버튼 클릭됨");
 			handleExitRoomButtonClick(); // 채팅방 탈퇴 버튼 처리
+		} else if (e.getSource() == themeBtn || e.getSource() == loginThemeBtn) {
+			ChatTheme.toggle(); // [추가] 라이트 ↔ 다크 전환
+			updateThemeButtonText();
 		}
+	}
+
+	// [추가] 테마 버튼 글자: 지금이 라이트면 "다크 모드", 다크면 "라이트 모드"
+	private void updateThemeButtonText() {
+		String text = ChatTheme.isDark() ? "라이트 모드" : "다크 모드";
+		themeBtn.setText(text);
+		loginThemeBtn.setText(text);
 	}
 
 	// 쪽지 보내기 버튼 클릭 처리
 	public void handleNoteSendButtonClick() {
 		String dstClient = clientJlist.getSelectedValue(); // JList에서 선택된 클라이언트 ID
 		if (dstClient == null) {
-			showErrorMessage("쪽지를 보낼 대상을 선택", "오류");
+			showErrorMessage("쪽지를 보낼 대상을 접속자 목록에서 선택하세요.", "오류");
 			return;
 		}
 		if (dstClient.equals(clientID)) {
-			showErrorMessage("자기 자신에게는 쪽지를 보낼 수 없다.", "오류");
+			showErrorMessage("자기 자신에게는 쪽지를 보낼 수 없습니다.", "오류");
 			return;
 		}
 
-		String note = JOptionPane.showInputDialog(this, "보낼 메시지:");
+		String note = JOptionPane.showInputDialog(this, dstClient + "님에게 보낼 쪽지:");
 		if (note != null && !note.trim().isEmpty()) {
 			sendMsg("Note/" + dstClient + "/" + note); // 서버로 쪽지 프로토콜 전송
 			System.out.println("수신자: " + dstClient + " | 전송 노트: " + note);
@@ -642,7 +801,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		if (!myRoomID.isEmpty()) { // 현재 방에 참여 중인지 확인
 			sendChatMessage();
 		} else {
-			showErrorMessage("채팅방에 참여해야 메시지를 전송할 수 있다.", "오류");
+			showErrorMessage("채팅방에 참여해야 메시지를 전송할 수 있습니다.", "오류");
 		}
 	}
 
@@ -656,7 +815,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		if (message.startsWith("/w ") || message.equals("/w")) {
 			String[] w = message.split("\\s+", 3);
 			if (w.length < 3) {
-				appendSystemMessage("귓속말 사용법: /w 아이디 내용");
+				chatView.addSystem("귓속말 사용법: /w 아이디 내용");
 				return; // 입력한 내용은 지우지 않음
 			}
 			sendMsg("Whisper/" + w[1] + "/" + w[2]);
@@ -707,20 +866,20 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		System.out.println("채팅방 탈퇴 버튼 클릭됨");
 
 		sendMsg("ExitRoom/" + myRoomID); // 서버로 방 탈퇴 요청 프로토콜 전송
-		appendSystemMessage(myRoomID + " 방에서 나왔습니다."); // [추가]
+		String leftRoom = myRoomID;
 
 		myRoomID = ""; // 현재 방 정보 초기화
 		roomMemberVC.clear(); // [추가] 방 참여자 목록 비우기
 		roomMemberJlist.setListData(roomMemberVC);
 
 		// GUI 상태 변경
-		exitRoomBtn.setEnabled(false); // 퇴장 버튼 비활성화
-		joinRoomBtn.setEnabled(roomClientVC.size() > 0); // 방 목록이 있으면 참여 버튼 활성화
-		createRoomBtn.setEnabled(true); // 방 생성 버튼 활성화
-		msg_tf.setEditable(false); // 메시지 입력 불가
-		sendBtn.setEnabled(false); // 전송 버튼 비활성화
+		chatView.clear();
+		chatView.addSystem(leftRoom + " 방에서 나왔습니다."); // [추가]
+		setRoomControls(false);
+		updateRoomHeader();
+		roomJlist.repaint();
 
-		setTitle("사용자: " + clientID); // 타이틀을 사용자 ID만으로 변경
+		setTitle("Java Chat - " + clientID); // 타이틀을 사용자 ID만으로 변경
 	}
 
 	public void keyPressed(KeyEvent e) {
@@ -739,7 +898,109 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	public void keyTyped(KeyEvent e) {
 	}
 
+	// ===================== [추가] 디자인용 작은 클래스들 =====================
+
+	/** 목록 한 줄 모양: 접속자/참여자는 프로필 원 + 아이디, 채팅방은 # 방이름 */
+	private class ItemRenderer extends DefaultListCellRenderer {
+		private static final long serialVersionUID = 1L;
+		static final int USER = 0, ROOM = 1, MEMBER = 2;
+		private final int mode;
+
+		ItemRenderer(int mode) {
+			this.mode = mode;
+		}
+
+		@Override
+		public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected,
+				boolean cellHasFocus) {
+			super.getListCellRendererComponent(list, value, index, isSelected, false);
+			String id = String.valueOf(value);
+			setOpaque(isSelected);
+			setBorder(new EmptyBorder(0, 8, 0, 8));
+			setIconTextGap(10);
+			if (!isSelected) {
+				setForeground(ChatTheme.text());
+			}
+			Font f = list.getFont();
+			if (mode == ROOM) {
+				setIcon(null);
+				setText("#  " + id);
+				setFont(id.equals(myRoomID) ? f.deriveFont(Font.BOLD) : f);
+			} else {
+				setIcon(new AvatarIcon(id, 24));
+				setText(id.equals(clientID) ? id + "  (나)" : id);
+				setFont(f);
+			}
+			return this;
+		}
+	}
+
+	/** 사이드바처럼 기본 배경보다 살짝 진한 패널 (테마가 바뀌면 색도 다시 계산) */
+	private static class SidebarPanel extends JPanel {
+		private static final long serialVersionUID = 1L;
+
+		SidebarPanel(java.awt.LayoutManager layout) {
+			super(layout);
+		}
+
+		@Override
+		public void updateUI() {
+			super.updateUI();
+			setBackground(ChatTheme.sidebar());
+		}
+	}
+
+	/** 강조색 버튼 (전송, 로그인) */
+	private static class AccentButton extends JButton {
+		private static final long serialVersionUID = 1L;
+
+		AccentButton(String text) {
+			super(text);
+		}
+
+		@Override
+		public void updateUI() {
+			super.updateUI();
+			setBackground(ChatTheme.accent());
+			setForeground(Color.WHITE);
+		}
+	}
+
+	/** 지정한 쪽에만 얇은 구분선을 그리는 테두리 (테마 색을 따라감) */
+	private static class LineBorder extends AbstractBorder {
+		private static final long serialVersionUID = 1L;
+		private final boolean top, left, bottom, right;
+		private final Insets pad;
+
+		LineBorder(boolean top, boolean left, boolean bottom, boolean right, Insets pad) {
+			this.top = top;
+			this.left = left;
+			this.bottom = bottom;
+			this.right = right;
+			this.pad = pad;
+		}
+
+		@Override
+		public void paintBorder(Component c, Graphics g, int x, int y, int w, int h) {
+			g.setColor(ChatTheme.line());
+			if (top)
+				g.fillRect(x, y, w, 1);
+			if (left)
+				g.fillRect(x, y, 1, h);
+			if (bottom)
+				g.fillRect(x, y + h - 1, w, 1);
+			if (right)
+				g.fillRect(x + w - 1, y, 1, h);
+		}
+
+		@Override
+		public Insets getBorderInsets(Component c) {
+			return new Insets(pad.top, pad.left, pad.bottom, pad.right);
+		}
+	}
+
 	public static void main(String[] args) {
-		new Client2025();
+		ChatTheme.setup(); // [추가] FlatLaf 테마 적용 (창을 만들기 전에)
+		SwingUtilities.invokeLater(Client2025::new); // [수정] Swing 창은 이벤트 스레드에서 생성
 	}
 }

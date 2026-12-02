@@ -564,6 +564,8 @@ public class Server2025 extends JFrame implements ActionListener {
 	}
 
 	public static void main(String[] args) {
+		// [추가] 서버 창에도 FlatLaf 테마 적용 (클라이언트와 같은 느낌)
+		com.formdev.flatlaf.FlatLightLaf.setup();
 		new Server2025();
 	}
 }
