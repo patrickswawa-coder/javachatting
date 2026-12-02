@@ -1,16 +1,36 @@
 package client;
 
+import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
+import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Insets;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.JComponent;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
 import javax.swing.JTextPane;
+import javax.swing.Scrollable;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
@@ -18,8 +38,11 @@ import javax.swing.text.StyledDocument;
 
 /**
  * [추가] 채팅 메시지를 화면에 그리는 클래스
- * 메시지 목록을 따로 저장해 두고, 테마가 바뀌면 새 색으로 다시 그림.
- * (나중에 말풍선 디자인으로 바꿀 때는 이 클래스의 그리는 부분만 바꾸면 됨)
+ * 메시지 목록을 따로 저장해 두고, 테마나 보기 방식이 바뀌면 다시 그림.
+ *
+ * 보기 방식 두 가지:
+ * - 말풍선(기본): 내 메시지는 오른쪽 강조색, 상대 메시지는 왼쪽에 프로필과 이름
+ * - 목록형: 닉네임과 시간, 내용을 한 줄씩 (디스코드 스타일)
  */
 public class ChatView extends JScrollPane {
 	private static final long serialVersionUID = 1L;
@@ -47,20 +70,53 @@ public class ChatView extends JScrollPane {
 			this.mine = mine;
 			this.time = LocalTime.now();
 		}
+
+		String timeText() {
+			return time.format(TIME_FORMAT);
+		}
 	}
 
 	private final List<Message> messages = new ArrayList<>();
-	private JTextPane pane;
+	private boolean bubbleMode = true; // true: 말풍선, false: 목록형
+
+	private JTextPane pane; // 목록형 화면
+	private BubbleList bubbleList; // 말풍선 화면
+	private boolean stickToBottom = true; // 사용자가 맨 아래를 보고 있는지
+	private int lastScrollValue = 0;
 
 	public ChatView() {
 		pane = new JTextPane();
 		pane.setEditable(false);
 		pane.setMargin(new Insets(12, 18, 12, 18));
-		setViewportView(pane);
+		bubbleList = new BubbleList();
+		setViewportView(bubbleList);
 		setBorder(BorderFactory.createEmptyBorder());
 		getVerticalScrollBar().setUnitIncrement(16);
+		setHorizontalScrollBarPolicy(HORIZONTAL_SCROLLBAR_NEVER);
 		applyColors();
+
+		// 사용자가 직접 스크롤했을 때만 "맨 아래 보는 중" 여부를 갱신
+		getVerticalScrollBar().addAdjustmentListener(e -> {
+			if (e.getValue() != lastScrollValue) {
+				lastScrollValue = e.getValue();
+				stickToBottom = isScrolledToBottom();
+			}
+		});
+		// 창 크기가 바뀌어도 맨 아래를 보고 있었다면 계속 맨 아래 유지
+		addComponentListener(new ComponentAdapter() {
+			@Override
+			public void componentResized(ComponentEvent e) {
+				if (stickToBottom) {
+					SwingUtilities.invokeLater(() -> {
+						JScrollBar b = getVerticalScrollBar();
+						b.setValue(b.getMaximum());
+					});
+				}
+			}
+		});
 	}
+
+	// ===================== 바깥에서 쓰는 메서드 =====================
 
 	/** 일반 채팅 메시지 */
 	public void addChat(String sender, String text, boolean mine) {
@@ -72,34 +128,65 @@ public class ChatView extends JScrollPane {
 		add(new Message(Type.WHISPER, sender, target, text, sentByMe));
 	}
 
-	/** 안내 메시지 (가운데 정렬, 흐린 글씨) */
+	/** 안내 메시지 (가운데, 흐린 글씨) */
 	public void addSystem(String text) {
 		add(new Message(Type.SYSTEM, "", "", text, false));
 	}
 
-	/** 채팅창 비우기 (방을 나갈 때) */
+	/** 채팅창 비우기 (방을 옮길 때) */
 	public void clear() {
 		messages.clear();
 		rerender();
 	}
 
-	/** 지금 채팅창에 보이는 글자 전체 (테스트용) */
-	public String getPlainText() {
-		try {
-			return pane.getDocument().getText(0, pane.getDocument().getLength());
-		} catch (BadLocationException e) {
-			return "";
-		}
+	/** 말풍선 ↔ 목록형 전환 */
+	public void setBubbleMode(boolean bubble) {
+		bubbleMode = bubble;
+		setViewportView(bubble ? bubbleList : pane);
+		applyColors();
+		rerender();
 	}
 
-	public JTextPane getTextPane() {
-		return pane;
+	public boolean isBubbleMode() {
+		return bubbleMode;
 	}
+
+	/** 지금까지의 메시지를 글자로 (테스트, 복사용). 보기 방식과 관계없이 같은 형식 */
+	public String getPlainText() {
+		StringBuilder sb = new StringBuilder();
+		for (Message m : messages) {
+			switch (m.type) {
+			case CHAT:
+				sb.append(m.sender).append(m.mine ? " (나)" : "").append("  ").append(m.timeText()).append('\n');
+				sb.append(m.text).append('\n');
+				break;
+			case WHISPER:
+				sb.append("귓속말  ").append(whisperLabel(m)).append("  ").append(m.timeText()).append('\n');
+				sb.append(m.text).append('\n');
+				break;
+			default:
+				sb.append(m.text).append('\n');
+			}
+		}
+		return sb.toString();
+	}
+
+	/** 맨 아래까지 스크롤되어 있는지 (테스트용) */
+	public boolean isScrolledToBottom() {
+		JScrollBar b = getVerticalScrollBar();
+		return b.getValue() + b.getModel().getExtent() >= b.getMaximum() - 2;
+	}
+
+	// ===================== 내부 처리 =====================
 
 	private void add(Message m) {
 		messages.add(m);
-		render(m);
-		pane.setCaretPosition(pane.getDocument().getLength()); // 맨 아래로 자동 스크롤
+		if (bubbleMode) {
+			bubbleList.addMessage(m, messages.size() >= 2 ? messages.get(messages.size() - 2) : null);
+		} else {
+			renderText(m);
+		}
+		scrollToBottom();
 	}
 
 	/** 테마가 바뀌면 Swing이 자동으로 호출함 → 새 색으로 다시 그림 */
@@ -108,6 +195,8 @@ public class ChatView extends JScrollPane {
 		super.updateUI();
 		if (pane != null) {
 			setBorder(BorderFactory.createEmptyBorder());
+			// 화면에 안 보이는 쪽도 새 테마 적용
+			SwingUtilities.updateComponentTreeUI(bubbleMode ? pane : bubbleList);
 			applyColors();
 			rerender();
 		}
@@ -116,46 +205,71 @@ public class ChatView extends JScrollPane {
 	private void applyColors() {
 		Color bg = ChatTheme.content();
 		pane.setBackground(bg);
+		bubbleList.setBackground(bg);
 		getViewport().setBackground(bg);
 	}
 
 	private void rerender() {
-		StyledDocument doc = pane.getStyledDocument();
-		try {
-			doc.remove(0, doc.getLength());
-		} catch (BadLocationException e) {
-			// 무시
+		if (bubbleMode) {
+			bubbleList.removeAll();
+			Message prev = null;
+			for (Message m : messages) {
+				bubbleList.addMessage(m, prev);
+				prev = m;
+			}
+			bubbleList.revalidate();
+			bubbleList.repaint();
+		} else {
+			StyledDocument doc = pane.getStyledDocument();
+			try {
+				doc.remove(0, doc.getLength());
+			} catch (BadLocationException e) {
+				// 무시
+			}
+			for (Message m : messages) {
+				renderText(m);
+			}
 		}
-		for (Message m : messages) {
-			render(m);
-		}
-		pane.setCaretPosition(doc.getLength());
+		scrollToBottom();
 	}
 
-	// ===== 메시지 한 개 그리기 =====
-	private void render(Message m) {
+	private void scrollToBottom() {
+		stickToBottom = true;
+		if (!bubbleMode) {
+			pane.setCaretPosition(pane.getDocument().getLength());
+			return;
+		}
+		bubbleList.revalidate();
+		validate(); // 새 말풍선 크기를 바로 계산
+		JScrollBar b = getVerticalScrollBar();
+		b.setValue(b.getMaximum());
+		// 레이아웃이 한 번 더 바뀌는 경우를 대비해 한 번 더
+		SwingUtilities.invokeLater(() -> b.setValue(b.getMaximum()));
+	}
+
+	private static String whisperLabel(Message m) {
+		return m.mine ? "나 → " + m.target : m.sender + " → 나";
+	}
+
+	// ===================== 목록형 그리기 =====================
+	private void renderText(Message m) {
 		StyledDocument doc = pane.getStyledDocument();
 		Font base = pane.getFont();
-		String time = m.time.format(TIME_FORMAT);
-
 		try {
 			int start = doc.getLength();
 			switch (m.type) {
 			case CHAT: {
-				// 첫 줄: 닉네임(색) + 시간(흐리게)
 				insert(doc, m.sender + (m.mine ? " (나)" : ""), style(ChatTheme.nickColor(m.sender), base.getSize(), true, false));
-				insert(doc, "  " + time + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
+				insert(doc, "  " + m.timeText() + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
 				paragraph(doc, start, doc.getLength() - start, StyleConstants.ALIGN_LEFT, 10);
-				// 둘째 줄: 내용
 				int body = doc.getLength();
 				insert(doc, m.text + "\n", style(ChatTheme.text(), base.getSize() + 1, false, false));
 				paragraph(doc, body, doc.getLength() - body, StyleConstants.ALIGN_LEFT, 2);
 				break;
 			}
 			case WHISPER: {
-				String who = m.mine ? "나 → " + m.target : m.sender + " → 나";
-				insert(doc, "귓속말  " + who, style(ChatTheme.whisper(), base.getSize(), true, false));
-				insert(doc, "  " + time + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
+				insert(doc, "귓속말  " + whisperLabel(m), style(ChatTheme.whisper(), base.getSize(), true, false));
+				insert(doc, "  " + m.timeText() + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
 				paragraph(doc, start, doc.getLength() - start, StyleConstants.ALIGN_LEFT, 10);
 				int body = doc.getLength();
 				insert(doc, m.text + "\n", style(ChatTheme.whisper(), base.getSize() + 1, false, true));
@@ -192,5 +306,378 @@ public class ChatView extends JScrollPane {
 		StyleConstants.setAlignment(p, align);
 		StyleConstants.setSpaceAbove(p, spaceAbove);
 		doc.setParagraphAttributes(start, length, p, false);
+	}
+
+	// ===================== 말풍선 그리기 =====================
+
+	/**
+	 * 말풍선들을 위에서 아래로 쌓는 패널.
+	 * 가로 폭은 채팅창 폭을 따라가고(Scrollable), 세로는 메시지 양만큼 늘어남.
+	 */
+	private static class BubbleList extends JPanel implements Scrollable {
+		private static final long serialVersionUID = 1L;
+		private static final int AVATAR = 34;
+
+		private int lastWidth = -1;
+
+		BubbleList() {
+			setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+			setBorder(BorderFactory.createEmptyBorder(12, 16, 16, 16));
+			// 창 폭이 바뀌면 말풍선 줄바꿈과 높이를 다시 계산
+			addComponentListener(new ComponentAdapter() {
+				@Override
+				public void componentResized(ComponentEvent e) {
+					if (getWidth() != lastWidth) {
+						lastWidth = getWidth();
+						invalidateTree(BubbleList.this);
+						revalidate();
+						repaint();
+					}
+				}
+			});
+		}
+
+		private static void invalidateTree(Container c) {
+			for (Component child : c.getComponents()) {
+				child.invalidate();
+				if (child instanceof Container) {
+					invalidateTree((Container) child);
+				}
+			}
+		}
+
+		/** 메시지 한 개를 한 줄(row)로 만들어 추가. prev는 바로 앞 메시지(연속 메시지 묶기용) */
+		void addMessage(Message m, Message prev) {
+			// 같은 사람이 연달아 보낸 일반 메시지면 프로필과 이름을 생략 (카톡처럼)
+			boolean continued = m.type == Type.CHAT && prev != null && prev.type == Type.CHAT
+					&& prev.sender.equals(m.sender) && prev.mine == m.mine;
+			add(Box.createVerticalStrut(continued ? 3 : 10));
+			switch (m.type) {
+			case SYSTEM:
+				add(systemRow(m));
+				break;
+			case WHISPER:
+				add(m.mine ? myRow(m, true) : otherRow(m, false, true));
+				break;
+			case CHAT:
+			default:
+				add(m.mine ? myRow(m, false) : otherRow(m, continued, false));
+				break;
+			}
+		}
+
+		// 가운데 알약 모양 안내
+		private JComponent systemRow(Message m) {
+			Row row = new Row();
+			JLabel pill = new PillLabel(m.text);
+			row.add(Box.createHorizontalGlue());
+			row.add(pill);
+			row.add(Box.createHorizontalGlue());
+			return row;
+		}
+
+		// 내 메시지: 오른쪽 정렬, [시간][말풍선]
+		private JComponent myRow(Message m, boolean whisper) {
+			Row row = new Row();
+			row.add(Box.createHorizontalGlue());
+
+			Column col = new Column(Component.RIGHT_ALIGNMENT);
+			if (whisper) {
+				col.add(caption("귓속말  " + whisperLabel(m), ChatTheme.whisper(), Component.RIGHT_ALIGNMENT));
+				col.add(Box.createVerticalStrut(3));
+			}
+			Line line = new Line(Component.RIGHT_ALIGNMENT);
+			line.add(timeLabel(m));
+			line.add(Box.createHorizontalStrut(6));
+			line.add(new Bubble(m.text, whisper ? Bubble.WHISPER : Bubble.MINE, this));
+			col.add(line);
+			row.add(col);
+			return row;
+		}
+
+		// 상대 메시지: 왼쪽 정렬, [프로필][이름 / 말풍선 시간]
+		private JComponent otherRow(Message m, boolean continued, boolean whisper) {
+			Row row = new Row();
+			JLabel avatar = new JLabel(continued ? null : new AvatarIcon(m.sender, AVATAR));
+			Dimension a = new Dimension(AVATAR, continued ? 1 : AVATAR);
+			avatar.setPreferredSize(a);
+			avatar.setMinimumSize(a);
+			avatar.setMaximumSize(a);
+			avatar.setAlignmentY(Component.TOP_ALIGNMENT);
+			row.add(avatar);
+			row.add(Box.createHorizontalStrut(8));
+
+			Column col = new Column(Component.LEFT_ALIGNMENT);
+			col.setAlignmentY(Component.TOP_ALIGNMENT);
+			if (!continued) {
+				String name = whisper ? "귓속말  " + whisperLabel(m) : m.sender;
+				Color color = whisper ? ChatTheme.whisper() : ChatTheme.nickColor(m.sender);
+				col.add(caption(name, color, Component.LEFT_ALIGNMENT));
+				col.add(Box.createVerticalStrut(3));
+			}
+			Line line = new Line(Component.LEFT_ALIGNMENT);
+			line.add(new Bubble(m.text, whisper ? Bubble.WHISPER : Bubble.OTHER, this));
+			line.add(Box.createHorizontalStrut(6));
+			line.add(timeLabel(m));
+			col.add(line);
+			row.add(col);
+			row.add(Box.createHorizontalGlue());
+			return row;
+		}
+
+		private static JLabel caption(String text, Color color, float alignX) {
+			JLabel l = new JLabel(text);
+			l.setForeground(color);
+			l.setFont(l.getFont().deriveFont(Font.BOLD, l.getFont().getSize2D() - 1f));
+			l.setAlignmentX(alignX);
+			return l;
+		}
+
+		private static JLabel timeLabel(Message m) {
+			JLabel t = new JLabel(m.timeText());
+			t.setForeground(ChatTheme.muted());
+			t.setFont(t.getFont().deriveFont(t.getFont().getSize2D() - 2f));
+			t.setAlignmentY(Component.BOTTOM_ALIGNMENT);
+			return t;
+		}
+
+		/** 말풍선이 차지할 수 있는 최대 폭: 채팅창 폭의 65% (창이 좁으면 75%) */
+		int maxBubbleWidth() {
+			Insets in = getInsets();
+			int w = getWidth() - in.left - in.right;
+			if (w <= 0) {
+				w = 500;
+			}
+			return Math.max(120, (int) (w * (w < 450 ? 0.75 : 0.65)));
+		}
+
+		// --- Scrollable: 가로는 채팅창 폭에 맞추고, 세로만 스크롤 ---
+		@Override
+		public Dimension getPreferredScrollableViewportSize() {
+			return getPreferredSize();
+		}
+
+		@Override
+		public int getScrollableUnitIncrement(Rectangle r, int orientation, int direction) {
+			return 16;
+		}
+
+		@Override
+		public int getScrollableBlockIncrement(Rectangle r, int orientation, int direction) {
+			return r.height - 32;
+		}
+
+		@Override
+		public boolean getScrollableTracksViewportWidth() {
+			return true;
+		}
+
+		@Override
+		public boolean getScrollableTracksViewportHeight() {
+			return false;
+		}
+
+	}
+
+	/** 가로 한 줄 (높이는 내용만큼, 폭은 꽉 차게) */
+	private static class Row extends JPanel {
+		private static final long serialVersionUID = 1L;
+
+		Row() {
+			setLayout(new BoxLayout(this, BoxLayout.X_AXIS));
+			setOpaque(false);
+			setAlignmentX(Component.LEFT_ALIGNMENT);
+		}
+
+		@Override
+		public Dimension getMaximumSize() {
+			return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+		}
+	}
+
+	/** 세로 묶음 (이름 + 말풍선 줄) — 내용 크기 그대로 */
+	private static class Column extends JPanel {
+		private static final long serialVersionUID = 1L;
+
+		Column(float alignX) {
+			setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+			setOpaque(false);
+			setAlignmentX(alignX);
+		}
+
+		@Override
+		public Dimension getMaximumSize() {
+			return getPreferredSize();
+		}
+	}
+
+	/** 가로 묶음 (말풍선 + 시간) — 내용 크기 그대로, 아래쪽 정렬 */
+	private static class Line extends JPanel {
+		private static final long serialVersionUID = 1L;
+
+		Line(float alignX) {
+			setLayout(new BoxLayout(this, BoxLayout.X_AXIS));
+			setOpaque(false);
+			setAlignmentX(alignX);
+		}
+
+		@Override
+		public Dimension getMaximumSize() {
+			return getPreferredSize();
+		}
+	}
+
+	/** 둥근 말풍선. 안의 글자는 최대 폭을 넘으면 자동 줄바꿈 */
+	private static class Bubble extends JPanel {
+		private static final long serialVersionUID = 1L;
+		static final int MINE = 0, OTHER = 1, WHISPER = 2;
+		private static final int PAD_X = 12, PAD_Y = 8, ARC = 18;
+
+		private final JTextArea textArea;
+		private final int kind;
+		private final BubbleList owner;
+
+		Bubble(String text, int kind, BubbleList owner) {
+			this.kind = kind;
+			this.owner = owner;
+			setLayout(null);
+			setOpaque(false);
+			setAlignmentY(Component.BOTTOM_ALIGNMENT);
+
+			// 테마가 바뀌어도(updateUI) 테두리 여백이 다시 생기지 않도록 고정
+			textArea = new JTextArea(text) {
+				private static final long serialVersionUID = 1L;
+
+				@Override
+				public void updateUI() {
+					super.updateUI();
+					setBorder(null);
+					setOpaque(false);
+				}
+			};
+			textArea.setLineWrap(true);
+			textArea.setWrapStyleWord(false); // 한글은 글자 단위로 줄바꿈하는 편이 자연스러움
+			textArea.setEditable(false);
+			textArea.setFocusable(false);
+			textArea.setOpaque(false);
+			textArea.setBorder(null);
+			textArea.setFont(textArea.getFont().deriveFont(textArea.getFont().getSize2D() + 1f));
+			textArea.setForeground(textColor());
+			textArea.setBackground(new Color(0, 0, 0, 0));
+			add(textArea);
+		}
+
+		private Color bubbleColor() {
+			boolean dark = ChatTheme.isDark();
+			switch (kind) {
+			case MINE:
+				return ChatTheme.accent();
+			case WHISPER:
+				return dark ? new Color(0x3C3489) : new Color(0xEEEDFE);
+			default:
+				return dark ? new Color(0x45484D) : new Color(0xEFEFF3);
+			}
+		}
+
+		private Color textColor() {
+			switch (kind) {
+			case MINE:
+				return Color.WHITE;
+			case WHISPER:
+				return ChatTheme.isDark() ? new Color(0xEEEDFE) : new Color(0x26215C);
+			default:
+				return ChatTheme.text();
+			}
+		}
+
+		/** 글자 영역 크기 계산: 한 줄로 들어가면 그 폭, 넘치면 최대 폭에서 줄바꿈 */
+		private Dimension textSize() {
+			int maxText = owner.maxBubbleWidth() - PAD_X * 2;
+			int w = Math.max(8, Math.min(maxText, singleLineWidth()));
+			textArea.setSize(w, Short.MAX_VALUE);
+			int h = textArea.getPreferredSize().height;
+			return new Dimension(w, h);
+		}
+
+		private int cachedWidth = -1;
+		private Font cachedFont;
+
+		/** 줄바꿈 없이 썼을 때 필요한 폭 (같은 글꼴의 줄바꿈 없는 JTextArea로 정확히 계산) */
+		private int singleLineWidth() {
+			Font f = textArea.getFont();
+			if (cachedWidth < 0 || !f.equals(cachedFont)) {
+				JTextArea probe = new JTextArea(textArea.getText());
+				probe.setFont(f);
+				probe.setBorder(null);
+				cachedWidth = probe.getPreferredSize().width + 2;
+				cachedFont = f;
+			}
+			return cachedWidth;
+		}
+
+		@Override
+		public Dimension getPreferredSize() {
+			Dimension t = textSize();
+			return new Dimension(t.width + PAD_X * 2, t.height + PAD_Y * 2);
+		}
+
+		@Override
+		public Dimension getMaximumSize() {
+			return getPreferredSize();
+		}
+
+		@Override
+		public Dimension getMinimumSize() {
+			return getPreferredSize();
+		}
+
+		@Override
+		public void doLayout() {
+			Dimension t = textSize();
+			textArea.setBounds(PAD_X, PAD_Y, t.width, t.height);
+		}
+
+		@Override
+		protected void paintComponent(Graphics g) {
+			Graphics2D g2 = (Graphics2D) g.create();
+			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			g2.setColor(bubbleColor());
+			g2.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, ARC, ARC);
+			if (kind == WHISPER) {
+				g2.setColor(ChatTheme.whisper());
+				g2.setStroke(new BasicStroke(1f));
+				g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, ARC, ARC);
+			}
+			g2.dispose();
+		}
+	}
+
+	/** 가운데 안내용 알약 모양 라벨 */
+	private static class PillLabel extends JLabel {
+		private static final long serialVersionUID = 1L;
+
+		PillLabel(String text) {
+			super(text, SwingConstants.CENTER);
+			setForeground(ChatTheme.muted());
+			setFont(getFont().deriveFont(getFont().getSize2D() - 1f));
+			setBorder(BorderFactory.createEmptyBorder(4, 12, 4, 12));
+			setAlignmentY(Component.CENTER_ALIGNMENT);
+		}
+
+		@Override
+		public Dimension getMaximumSize() {
+			return getPreferredSize();
+		}
+
+		@Override
+		protected void paintComponent(Graphics g) {
+			Graphics2D g2 = (Graphics2D) g.create();
+			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			Color c = ChatTheme.isDark() ? new Color(255, 255, 255, 18) : new Color(0, 0, 0, 12);
+			g2.setColor(c);
+			g2.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
+			g2.dispose();
+			super.paintComponent(g);
+		}
 	}
 }

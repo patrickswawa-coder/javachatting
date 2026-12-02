@@ -66,7 +66,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private JList<String> roomJlist = new JList<>(); // 11-21
 	private JList<String> roomMemberJlist = new JList<>(); // [추가] 현재 채팅방 참여자 명단
 	private JTextField msg_tf;
-	private ChatView chatView = new ChatView(); // [수정] JTextArea → ChatView (닉네임 색상, 시간, 귓속말/안내 구분)
+	private ChatView chatView = new ChatView(); // [수정] JTextArea → ChatView (말풍선/목록형, 닉네임 색상, 시간, 귓속말/안내 구분)
 	private JButton noteBtn = new JButton("쪽지"); // 11-27
 	private JButton joinRoomBtn = new JButton("참여");
 	private JButton createRoomBtn = new JButton("새 방");
@@ -77,6 +77,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// [추가] 디자인용 화면 요소
 	private JButton themeBtn = new JButton(); // 라이트/다크 전환
 	private JButton loginThemeBtn = new JButton(); // 로그인 창의 라이트/다크 전환
+	private JButton viewModeBtn = new JButton("목록형으로 보기"); // 말풍선 ↔ 목록형 전환
 	private JLabel myNameLabel = new JLabel(); // 사이드바 위쪽 내 아이디
 	private JLabel roomTitleLabel = new JLabel(); // 채팅창 위쪽 방 이름
 	private JLabel roomCountLabel = new JLabel(); // 방 참여자 수
@@ -294,7 +295,13 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		titles.add(roomCountLabel);
 		header.add(titles, BorderLayout.CENTER);
 		exitRoomBtn.setFocusable(false);
-		header.add(exitRoomBtn, BorderLayout.EAST);
+		viewModeBtn.putClientProperty("JButton.buttonType", "toolBarButton");
+		viewModeBtn.setFocusable(false);
+		JPanel headerBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+		headerBtns.setOpaque(false);
+		headerBtns.add(viewModeBtn);
+		headerBtns.add(exitRoomBtn);
+		header.add(headerBtns, BorderLayout.EAST);
 		chat.add(header, BorderLayout.NORTH);
 
 		// 가운데: 채팅 내용
@@ -345,6 +352,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		msg_tf.addKeyListener(this); // 메시지 입력 필드 키보드 리스너 (Enter 처리용)
 		clientExitBtn.addActionListener(this); // 채팅 종료 버튼 리스너
 		themeBtn.addActionListener(this); // [추가] 테마 전환
+		viewModeBtn.addActionListener(this); // [추가] 말풍선 ↔ 목록형
 		loginThemeBtn.addActionListener(this);
 
 		// [추가] 창 X 버튼 = 채팅종료 버튼과 똑같이 처리
@@ -735,6 +743,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		} else if (e.getSource() == exitRoomBtn) {
 			System.out.println("채팅방 탈퇴 버튼 클릭됨");
 			handleExitRoomButtonClick(); // 채팅방 탈퇴 버튼 처리
+		} else if (e.getSource() == viewModeBtn) {
+			boolean toBubble = !chatView.isBubbleMode(); // [추가] 말풍선 ↔ 목록형 전환
+			chatView.setBubbleMode(toBubble);
+			viewModeBtn.setText(toBubble ? "목록형으로 보기" : "말풍선으로 보기");
 		} else if (e.getSource() == themeBtn || e.getSource() == loginThemeBtn) {
 			ChatTheme.toggle(); // [추가] 라이트 ↔ 다크 전환
 			updateThemeButtonText();
