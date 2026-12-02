@@ -16,6 +16,12 @@ Java Swing과 TCP 소켓으로 만든 멀티 채팅 프로그램을 팀 단위�
 
 ## 🖼 화면
 
+**개선 전 (원본)** — 메시지에 `/`가 들어가면 뒷부분이 잘림 ("PPT 1/2 정도 했어요" → "PPT 1"), 버튼 글자 잘림
+
+<img src="docs/screenshot-before.png" width="400" alt="개선 전 화면">
+
+**개선 후**
+
 | 말풍선 · 라이트 모드 | 말풍선 · 다크 모드 |
 |---|---|
 | ![라이트 모드](docs/screenshot-light.png) | ![다크 모드](docs/screenshot-dark.png) |
