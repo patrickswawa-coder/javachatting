@@ -1,0 +1,8 @@
+# 팀원마다 줄바꿈 설정이 달라도 파일 전체가 바뀐 것처럼 보이지 않게 맞춤
+* text=auto
+*.java text diff=java
+
+# 이미지는 그대로 저장
+*.jpg binary
+*.png binary
+*.gif binary

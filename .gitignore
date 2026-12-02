@@ -1,0 +1,21 @@
+# 컴파일 결과물 (Eclipse가 자동으로 다시 만듦)
+bin/
+*.class
+
+# Eclipse 작업공간 설정 (개인 설정이라 공유하지 않음)
+.metadata/
+.recommenders/
+*.launch
+
+# 로그, 임시 파일, JVM 오류 기록
+*.log
+*.tmp
+hs_err_pid*
+replay_pid*
+
+# 라이브러리 jar(예: FlatLaf)는 팀원과 공유해야 하므로 무시하지 않음
+
+# 운영체제가 만드는 파일
+Thumbs.db
+desktop.ini
+.DS_Store
