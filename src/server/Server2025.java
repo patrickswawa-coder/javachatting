@@ -321,15 +321,18 @@ public class Server2025 extends JFrame implements ActionListener {
 		}
 
 		public void parseMsg(String str) {
-			// 클라이언트로부터 받은 메시지를 서버 로그에 출력
-			appendLog(clientID + " 사용자로부터 수신한 메시지: " + str);
-			System.out.println(clientID + " 사용자로부터 수신한 메시지: " + str);
-
 			// [수정] StringTokenizer → splitMsg (메시지 안의 '/' 보존, 빈 값으로 인한 예외 방지)
 			String[] parts = splitMsg(str);
 			String protocol = parts[0];
 			String message = parts[1]; // 첫 번째 인자
 			String rest = parts[2]; // 두 번째 인자 (메시지 내용 등)
+
+			// 클라이언트로부터 받은 메시지를 서버 로그에 출력
+			// [추가] 자주 오는 '입력 중' 알림은 로그에 남기지 않음 (로그가 너무 길어짐)
+			if (!protocol.equals("Typing")) {
+				appendLog(clientID + " 사용자로부터 수신한 메시지: " + str);
+				System.out.println(clientID + " 사용자로부터 수신한 메시지: " + str);
+			}
 
 			// 프로토콜 종류에 따라 분기 처리
 			switch (protocol) {
@@ -353,6 +356,9 @@ public class Server2025 extends JFrame implements ActionListener {
 				break;
 			case "ExitRoom":
 				handleExitRoomProtocol(message);
+				break;
+			case "Typing": // [추가] 입력 중 표시
+				handleTypingProtocol(message, rest);
 				break;
 			default:
 				log("알 수 없는 프로토콜: " + protocol);
@@ -475,6 +481,16 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
+		// [추가] 입력 중 표시: Typing/방이름/on|off
+		// → 같은 방의 다른 사람에게만 Typing/보낸ID/on|off 전달 (본인과 다른 방 사람에게는 보내지 않음)
+		private void handleTypingProtocol(String roomID, String state) {
+			RoomInfo r = findRoom(roomID);
+			if (r == null || !r.RoomClientVC.contains(this)) {
+				return;
+			}
+			r.broadcastTyping(this, "on".equals(state));
+		}
+
 		// 클라이언트 종료 처리
 		private void handleClientExitProtocol() {
 			synchronized (this) { // [추가] 종료 요청과 연결 끊김이 겹쳐도 한 번만 처리
@@ -514,6 +530,8 @@ public class Server2025 extends JFrame implements ActionListener {
 
 			// 방의 클라이언트 목록에서 현재 사용자 제거
 			r.RoomClientVC.remove(this);
+			// [추가] 입력하던 중에 나가도 '입력 중' 표시가 남지 않도록
+			r.broadcastTyping(this, false);
 			// 방 안의 남은 클라이언트에게 퇴장 메시지 방송
 			r.broadcastRoomMsg("ExitRoomMsg/탈퇴/***" + clientID + "님이 채팅방에서 나갔습니다.********");
 
@@ -580,6 +598,15 @@ public class Server2025 extends JFrame implements ActionListener {
 			// 이 방에 속한 모든 클라이언트에게 메시지 방송
 			for (ClientInfo c : RoomClientVC) {
 				c.sendMsg(message);
+			}
+		}
+
+		// [추가] 입력 중 표시를 보낸 사람을 뺀 방 참여자에게 전달
+		public void broadcastTyping(ClientInfo sender, boolean on) {
+			for (ClientInfo c : RoomClientVC) {
+				if (c != sender) {
+					c.sendMsg("Typing/" + sender.clientID + "/" + (on ? "on" : "off"));
+				}
 			}
 		}
 

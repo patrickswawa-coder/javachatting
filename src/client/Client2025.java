@@ -28,6 +28,8 @@ import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.Vector;
 
 import javax.swing.AbstractAction;
@@ -49,8 +51,11 @@ import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.border.AbstractBorder;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 
 public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private static final long serialVersionUID = 2L;
@@ -108,6 +113,13 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 기타
 	private boolean socketEstablished = false; // 소켓 연결 성공 여부 플래그
 	private volatile boolean closing = false; // [추가] 스스로 종료하는 중인지 (서버 종료 알림창 중복 방지)
+
+	// [추가] 입력 중 표시
+	private JLabel typingLabel = new JLabel(" "); // 입력창 위 "OO님이 입력 중..."
+	private Set<String> typingUsers = new LinkedHashSet<>(); // 지금 입력 중인 다른 사람들
+	private boolean typingSent = false; // 내가 "입력 중"을 보낸 상태인지
+	private Timer typingStopTimer; // 3초 동안 입력이 없으면 "입력 끝"을 보냄
+	private boolean typingCheckQueued = false; // 입력창 변경을 모아서 한 번만 확인
 
 	public Client2025() {
 		initializeLoginGUI();
@@ -323,7 +335,12 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		// 아래: 입력창 + 전송
 		JPanel input = new JPanel(new BorderLayout(8, 0));
-		input.setBorder(new LineBorder(true, false, false, false, new Insets(12, 16, 14, 16)));
+		input.setBorder(new LineBorder(true, false, false, false, new Insets(6, 16, 14, 16)));
+		// [추가] 입력창 위에 "OO님이 입력 중..." (아무도 없을 때도 자리를 비워 둬서 화면이 흔들리지 않게)
+		typingLabel.putClientProperty("FlatLaf.styleClass", "small");
+		typingLabel.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
+		typingLabel.setBorder(new EmptyBorder(0, 4, 6, 0));
+		input.add(typingLabel, BorderLayout.NORTH);
 		msg_tf = new JTextField();
 		msg_tf.putClientProperty("JTextField.showClearButton", true);
 		msg_tf.setPreferredSize(new Dimension(100, 38));
@@ -367,6 +384,24 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		clientExitBtn.addActionListener(this); // 채팅 종료 버튼 리스너
 		themeBtn.addActionListener(this); // [추가] 테마 전환
 		viewModeBtn.addActionListener(this); // [추가] 말풍선 ↔ 목록형
+		// [추가] 입력 중 표시: 글자를 입력하면 "on", 3초 동안 입력이 없거나 전송/삭제하면 "off"
+		typingStopTimer = new Timer(3000, e -> setTyping(false));
+		typingStopTimer.setRepeats(false);
+		msg_tf.getDocument().addDocumentListener(new DocumentListener() {
+			@Override
+			public void insertUpdate(DocumentEvent e) {
+				onInputChanged();
+			}
+
+			@Override
+			public void removeUpdate(DocumentEvent e) {
+				onInputChanged();
+			}
+
+			@Override
+			public void changedUpdate(DocumentEvent e) {
+			}
+		});
 		saveChatBtn.addActionListener(this); // [추가] 대화 저장
 		// [추가] Ctrl+S = 대화 저장
 		getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
@@ -583,6 +618,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		case "SendMsg": // 채팅 메시지 수신 처리
 			chatView.addChat(message, rest, message.equals(clientID)); // 채팅창에 메시지 추가
+			typingUsers.remove(message); // [추가] 메시지를 보냈으면 입력 중 표시 지움
+			updateTypingLabel();
 			break;
 
 		case "RoomMembers": // [추가] 방 참여자 목록 갱신
@@ -612,6 +649,15 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		case "ExitRoomMsg": // 다른 클라이언트의 방 탈퇴 메시지 처리
 			appendSystemMessage(rest); // 채팅창에 메시지 추가
+			break;
+
+		case "Typing": // [추가] 입력 중 표시: Typing/보낸ID/on|off
+			if ("on".equals(rest)) {
+				typingUsers.add(message);
+			} else {
+				typingUsers.remove(message);
+			}
+			updateTypingLabel();
 			break;
 
 		default:
@@ -645,6 +691,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// [추가] 방에 들어갔을 때 버튼/입력창 상태 변경 (방 만들기, 방 참여 공통)
 	private void enterRoomState(String roomName) {
 		myRoomID = roomName; // 현재 방 이름 설정
+		typingUsers.clear(); // [추가] 방을 옮기면 입력 중 표시 초기화
+		updateTypingLabel();
 		chatView.clear(); // 새 방에 들어가면 채팅창 비우기
 		setRoomControls(true);
 		setTitle("Java Chat - " + clientID + " | " + myRoomID); // 타이틀 업데이트
@@ -716,6 +764,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 클라이언트 목록(Vector)에서 ID 제거
 	private void removeClientFromJlist(String clientID) {
 		clientVC.remove(clientID);
+		typingUsers.remove(clientID); // [추가]
+		updateTypingLabel();
 	}
 
 	// 서버 종료 시 처리
@@ -779,6 +829,66 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			ChatTheme.toggle(); // [추가] 라이트 ↔ 다크 전환
 			updateThemeButtonText();
 		}
+	}
+
+	// [추가] 입력창 내용이 바뀔 때마다 불림.
+	// 글자를 선택해서 덮어쓰면 "지우기 → 넣기" 두 번 바뀌므로, 모았다가 마지막 상태만 확인
+	// (중간의 빈 상태 때문에 "입력 끝 → 입력 중"이 불필요하게 오가지 않게)
+	private void onInputChanged() {
+		if (typingCheckQueued) {
+			return;
+		}
+		typingCheckQueued = true;
+		SwingUtilities.invokeLater(() -> {
+			typingCheckQueued = false;
+			checkTyping();
+		});
+	}
+
+	// [추가] 글자가 있으면 "입력 중", 비면 "입력 끝". 귓속말(/w)을 쓰는 중에는 방 전체에 알리지 않음
+	private void checkTyping() {
+		if (myRoomID.isEmpty()) {
+			return;
+		}
+		String text = msg_tf.getText();
+		if (text.trim().isEmpty() || text.startsWith("/w")) {
+			setTyping(false);
+			return;
+		}
+		setTyping(true);
+		typingStopTimer.restart(); // 입력할 때마다 3초 타이머를 다시 시작
+	}
+
+	// [추가] 상태가 바뀔 때만 서버에 알림 (글자마다 보내지 않음)
+	private void setTyping(boolean on) {
+		if (!on) {
+			typingStopTimer.stop();
+		}
+		if (on == typingSent) {
+			return;
+		}
+		typingSent = on;
+		if (socketEstablished && !myRoomID.isEmpty()) {
+			sendMsg("Typing/" + myRoomID + "/" + (on ? "on" : "off"));
+		}
+	}
+
+	// [추가] "지수님이 입력 중...", "지수, 준호님이 입력 중...", "지수 외 2명이 입력 중..."
+	private void updateTypingLabel() {
+		String text;
+		if (typingUsers.isEmpty()) {
+			text = " ";
+		} else {
+			String[] ids = typingUsers.toArray(new String[0]);
+			if (ids.length == 1) {
+				text = ids[0] + "님이 입력 중...";
+			} else if (ids.length == 2) {
+				text = ids[0] + ", " + ids[1] + "님이 입력 중...";
+			} else {
+				text = ids[0] + " 외 " + (ids.length - 1) + "명이 입력 중...";
+			}
+		}
+		typingLabel.setText(text);
 	}
 
 	// [추가] 대화 내용 저장: 저장할 위치를 고른 뒤 txt 파일로 저장
@@ -936,8 +1046,11 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private void handleExitRoomButtonClick() {
 		System.out.println("채팅방 탈퇴 버튼 클릭됨");
 
+		setTyping(false); // [추가] 입력 중이었다면 먼저 "입력 끝"
 		sendMsg("ExitRoom/" + myRoomID); // 서버로 방 탈퇴 요청 프로토콜 전송
 		String leftRoom = myRoomID;
+		typingUsers.clear(); // [추가]
+		updateTypingLabel();
 
 		myRoomID = ""; // 현재 방 정보 초기화
 		roomMemberVC.clear(); // [추가] 방 참여자 목록 비우기
