@@ -7,7 +7,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.StringTokenizer;
 import java.util.Vector;
 
 import javax.swing.*;
@@ -92,7 +91,7 @@ public class Server2025 extends JFrame implements ActionListener {
 		try {
 			port = Integer.parseInt(port_tf.getText().trim());
 			serverSocket = new ServerSocket(port);
-			textArea.append("서버가 포트 " + port + "에서 시작되었습니다.\n");
+			appendLog("서버가 포트 " + port + "에서 시작되었습니다.\n");
 
 			startBtn.setEnabled(false); // 서버 시작 후에는 시작 버튼 비활성화
 			port_tf.setEditable(false); // 서버 실행 중에는 포트 번호 수정 불가
@@ -101,15 +100,21 @@ public class Server2025 extends JFrame implements ActionListener {
 			// 클라이언트 접속을 기다리는 스레드 시작
 			waitForClientConnection();
 		} catch (NumberFormatException e) {
-			textArea.append("잘못된 포트 번호입니다.\n");
+			appendLog("잘못된 포트 번호입니다.\n");
 		} catch (IOException e) {
-			textArea.append("서버 시작 오류: " + e.getMessage() + "\n");
+			appendLog("서버 시작 오류: " + e.getMessage() + "\n");
 		}
 	}
 
 	private void stopServer() {
 		// 접속해 있는 모든 클라이언트에게 서버 종료 알림을 보낸 후 정리
-		for (ClientInfo c : clientVC) {
+		// [오류 수정] 목록을 복사해 두고 먼저 비운 뒤 정리
+		// (정리하는 동안 다른 스레드가 목록을 바꿔서 ConcurrentModificationException이 나면
+		//  나머지 클라이언트에게 종료 알림이 가지 않던 문제)
+		Vector<ClientInfo> clients = new Vector<ClientInfo>(clientVC);
+		clientVC.removeAllElements();
+		roomVC.removeAllElements(); // 모든 방 정보 삭제
+		for (ClientInfo c : clients) {
 			c.sendMsg("ServerShutdown/Bye"); // 서버 종료 안내 메시지 전송
 			try {
 				c.closeStreams(); // 클라이언트의 입출력 스트림 및 소켓 정리
@@ -123,7 +128,6 @@ public class Server2025 extends JFrame implements ActionListener {
 			if (serverSocket != null && !serverSocket.isClosed()) {
 				serverSocket.close(); // 서버 소켓 종료
 			}
-			roomVC.removeAllElements(); // 모든 방 정보 삭제
 		} catch (IOException e) {
 			e.printStackTrace(); // 서버 소켓 종료 중 발생한 예외 출력
 		}
@@ -134,6 +138,14 @@ public class Server2025 extends JFrame implements ActionListener {
 		stopBtn.setEnabled(false); // 서버가 꺼졌으므로 중지 버튼 비활성화
 	}
 
+	// [오류 수정] 서버 로그 출력: 화면 갱신은 Swing 스레드(EDT)에서 하고, 항상 마지막 줄로 스크롤
+	private void appendLog(String msg) {
+		SwingUtilities.invokeLater(() -> {
+			textArea.append(msg);
+			textArea.setCaretPosition(textArea.getDocument().getLength());
+		});
+	}
+
 	private void waitForClientConnection() {
 		// 클라이언트 접속을 기다리는 별도 스레드 생성
 		new Thread(new Runnable() {
@@ -142,10 +154,10 @@ public class Server2025 extends JFrame implements ActionListener {
 				try {
 					// 서버 소켓이 닫히지 않은 동안 계속 접속 대기
 					while (!serverSocket.isClosed()) {
-						textArea.append("클라이언트 Socket 접속 대기중\n");
+						appendLog("클라이언트 Socket 접속 대기중\n");
 						// 클라이언트 접속을 기다렸다가, 접속하면 소켓 반환
 						Socket clientSocket = serverSocket.accept();
-						textArea.append("클라이언트 Socket 접속 완료\n");
+						appendLog("클라이언트 Socket 접속 완료\n");
 
 						// 새 클라이언트 정보를 관리할 스레드 생성 및 시작
 						ClientInfo client = new ClientInfo(clientSocket);
@@ -154,7 +166,7 @@ public class Server2025 extends JFrame implements ActionListener {
 				} catch (IOException e) {
 					// 서버 소켓이 닫히지 않은 상태에서만 오류 메시지 출력
 					if (!serverSocket.isClosed()) {
-						textArea.append("클라이언트 연결 수락 중 오류 발생: " + e.getMessage() + "\n");
+						appendLog("클라이언트 연결 수락 중 오류 발생: " + e.getMessage() + "\n");
 					}
 				}
 			}
@@ -167,6 +179,8 @@ public class Server2025 extends JFrame implements ActionListener {
 		private Socket clientSocket;
 		private String clientID = "";
 		private String roomID = ""; // 현재 클라이언트가 들어가 있는 채팅방 ID
+		private boolean registered = false; // [오류 수정] ID 등록(로그인)에 성공했는지
+		private boolean exited = false; // [오류 수정] 종료 처리를 이미 했는지
 
 		public ClientInfo(Socket socket) {
 			try {
@@ -175,16 +189,25 @@ public class Server2025 extends JFrame implements ActionListener {
 				dos = new DataOutputStream(clientSocket.getOutputStream());
 				initNewClient(); // 새 클라이언트 접속 초기화(아이디 등록, 기존 정보 전송 등)
 			} catch (IOException e) {
-				textArea.append("통신 오류 발생: " + e.getMessage() + "\n");
+				appendLog("통신 오류 발생: " + e.getMessage() + "\n");
 			}
 		}
 
 		public void run() {
+			// [오류 수정] ID 등록에 실패한 연결(중복 ID 등)은 메시지를 받지 않고 바로 끝냄
+			if (!registered) {
+				return;
+			}
 			try {
 				String msg = "";
-				while (true) {
+				while (!exited) {
 					msg = dis.readUTF();
-					parseMsg(msg); // 수신한 메시지를 프로토콜에 따라 해석/처리
+					try {
+						parseMsg(msg); // 수신한 메시지를 프로토콜에 따라 해석/처리
+					} catch (RuntimeException e) {
+						// [오류 수정] 형식이 잘못된 메시지 하나 때문에 이 클라이언트 담당 스레드가 멈추지 않게
+						appendLog("잘못된 메시지 무시: " + msg + "\n");
+					}
 				}
 			} catch (IOException e) {
 				handleClientExitProtocol();
@@ -196,6 +219,14 @@ public class Server2025 extends JFrame implements ActionListener {
 			while (true) {
 				try {
 					clientID = dis.readUTF();
+
+					// [오류 수정] 빈 ID나 '/'가 들어간 ID는 거절
+					// (빈 ID가 접속하면 다른 클라이언트가 "NewClient/"를 해석하다 수신이 멈추던 문제)
+					if (clientID.trim().isEmpty() || clientID.contains("/")) {
+						sendMsg("InvalidClientID");
+						closeStreams();
+						break;
+					}
 
 					// 현재 접속 중인 클라이언트 목록에서 ID 중복 여부 검사
 					boolean isDuplicate = false;
@@ -216,7 +247,7 @@ public class Server2025 extends JFrame implements ActionListener {
 					} else {
 						sendMsg("GoodClientID");
 
-						textArea.append("new Client: " + clientID + "\n");
+						appendLog("new Client: " + clientID + "\n");
 
 						// 새 클라이언트에게 기존 클라이언트 목록 전송
 						for (int i = 0; i < clientVC.size(); i++) {
@@ -236,12 +267,13 @@ public class Server2025 extends JFrame implements ActionListener {
 						sendMsg("RoomJlistUpdate/Update");
 						// 접속 중인 클라이언트 목록에 자신 추가
 						clientVC.add(this);
+						registered = true; // [오류 수정] 정상 등록된 클라이언트만 퇴장 방송 대상
 						// 전체 클라이언트 목록 갱신 방송
 						broadCast("ClientJlistUpdate/Update");
 						break;
 					}
 				} catch (IOException e) {
-					textArea.append("통신 중 오류 발생: " + e.getMessage() + "\n");
+					appendLog("통신 중 오류 발생: " + e.getMessage() + "\n");
 					break;
 				}
 			}
@@ -252,36 +284,36 @@ public class Server2025 extends JFrame implements ActionListener {
 			try {
 				dos.writeUTF(msg);
 			} catch (IOException e) {
-				textArea.append("메시지 전송 오류: " + e.getMessage() + "\n");
+				appendLog("메시지 전송 오류: " + e.getMessage() + "\n");
 			}
 		}
 
 		public void parseMsg(String str) {
 			// 클라이언트로부터 받은 메시지를 서버 로그에 출력
-			textArea.append(clientID + " 사용자로부터 수신한 메시지: " + str + "\n");
+			appendLog(clientID + " 사용자로부터 수신한 메시지: " + str + "\n");
 			System.out.println(clientID + " 사용자로부터 수신한 메시지: " + str);
 
 			// '/' 구분자를 기준으로 프로토콜과 메시지를 분리
-			StringTokenizer st = new StringTokenizer(str, "/");
-			String protocol = st.nextToken();
-			String message = "";
-			if (st.hasMoreTokens()) {
-				message = st.nextToken(); // 첫 번째 인자
-			}
+			// [오류 수정] 최대 3조각으로만 나눔 → 마지막 내용에 '/'가 있어도 잘리지 않음
+			// 예) "SendMsg/스터디방/1/2 정도 했어" → ["SendMsg", "스터디방", "1/2 정도 했어"]
+			String[] parts = str.split("/", 3);
+			String protocol = parts[0];
+			String message = parts.length > 1 ? parts[1] : ""; // 첫 번째 인자
+			String content = parts.length > 2 ? parts[2] : ""; // 나머지 내용 전체
 
 			// 프로토콜 종류에 따라 분기 처리
 			switch (protocol) {
 			case "Note":
-				handleNoteProtocol(st, message);
+				handleNoteProtocol(message, content);
 				break;
 			case "CreateRoom":
 				handleCreateRoomProtocol(message);
 				break;
 			case "JoinRoom":
-				handleJoinRoomProtocol(st, message);
+				handleJoinRoomProtocol(message);
 				break;
 			case "SendMsg":
-				handleSendMsgProtocol(st, message);
+				handleSendMsgProtocol(message, content);
 				break;
 			case "ClientExit":
 				handleClientExitProtocol();
@@ -295,9 +327,8 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
-		private void handleNoteProtocol(StringTokenizer st, String receiverID) {
+		private void handleNoteProtocol(String receiverID, String note) {
 			// Note/받는사람ID/쪽지내용 형식의 프로토콜 처리
-			String note = st.nextToken(); // 쪽지 내용
 
 			// 전체 클라이언트 중에서 받는 사람 ID를 찾아 쪽지 전송
 			for (ClientInfo c : clientVC) {
@@ -310,6 +341,10 @@ public class Server2025 extends JFrame implements ActionListener {
 
 		private void handleCreateRoomProtocol(String roomID) {
 			// 방 생성 요청 처리: CreateRoom/방이름
+			if (roomID.trim().isEmpty()) { // [오류 수정] 빈 방 이름은 거절
+				sendMsg("CreateRoomFail/OK");
+				return;
+			}
 			boolean roomExists = false;
 			// 같은 이름의 방이 이미 존재하는지 확인
 			for (RoomInfo r : roomVC) {
@@ -331,7 +366,7 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
-		private void handleJoinRoomProtocol(StringTokenizer st, String roomID) {
+		private void handleJoinRoomProtocol(String roomID) {
 			// 방 참여 요청 처리: JoinRoom/방이름
 			for (RoomInfo r : roomVC) {
 				if (r.roomID.equals(roomID)) {
@@ -347,9 +382,8 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 		}
 
-		private void handleSendMsgProtocol(StringTokenizer st, String roomID) {
+		private void handleSendMsgProtocol(String roomID, String sendMsg) {
 			// 방 내부 채팅 메시지 처리: SendMsg/방이름/메시지내용
-			String sendMsg = st.nextToken(); // 실제 보낼 메시지 내용
 			for (RoomInfo r : roomVC) {
 				if (r.roomID.equals(roomID)) {
 					// 해당 방에 있는 모든 클라이언트에게 메시지 방송
@@ -360,16 +394,29 @@ public class Server2025 extends JFrame implements ActionListener {
 
 		// 클라이언트 종료 처리
 		private void handleClientExitProtocol() {
+			// [오류 수정] '채팅종료' 메시지와 연결 끊김으로 두 번 불려도 한 번만 처리
+			if (exited) {
+				return;
+			}
+			exited = true;
+
+			// [오류 수정] 창을 X로 닫거나 연결이 끊겨도 들어가 있던 채팅방에서 빠지도록
+			leaveRoom();
+
 			try {
 				closeStreams();
 				clientVC.remove(this);
 				if (clientSocket != null && !clientSocket.isClosed()) {
 					clientSocket.close();
-					textArea.append(clientID + " Client Socket 종료.\n");
+					appendLog(clientID + " Client Socket 종료.\n");
 				}
 
-				broadCast("ClientExit/" + clientID);
-				broadCast("ClientJlistUpdate/Update");
+				// [오류 수정] 로그인에 성공한 클라이언트만 퇴장을 알림
+				// (중복 ID로 거절된 연결이 같은 ID의 기존 사용자를 목록에서 지우던 문제)
+				if (registered) {
+					broadCast("ClientExit/" + clientID);
+					broadCast("ClientJlistUpdate/Update");
+				}
 
 			} catch (IOException e) {
 				logError("사용자 로그아웃 중 오류 발생", e);
@@ -378,19 +425,31 @@ public class Server2025 extends JFrame implements ActionListener {
 
 		private void handleExitRoomProtocol(String roomID) {
 			// 방 나가기 요청 처리: ExitRoom/방이름
-			this.roomID = ""; // 현재 사용자의 방 ID 초기화
-			log(clientID + " 사용자가 " + roomID + " 방에서 나감");
+			leaveRoom();
+		}
 
-			for (RoomInfo r : roomVC) {
-				if (r.roomID.equals(roomID)) {
-					// 방 안의 모든 클라이언트에게 퇴장 메시지 방송
-					r.broadcastRoomMsg("ExitRoomMsg/탈퇴/***" + clientID + "님이 채팅방에서 나갔습니다.********");
-					// 방의 클라이언트 목록에서 현재 사용자 제거
+		// [오류 수정] 방 나가기 처리를 한 곳으로 모음 → 나가기 버튼, 채팅종료, 창 닫기(연결 끊김) 모두 사용
+		private void leaveRoom() {
+			if (roomID.equals("")) {
+				return; // 들어가 있는 방이 없음
+			}
+			String leftRoomID = roomID;
+			roomID = ""; // 현재 사용자의 방 ID 초기화
+			log(clientID + " 사용자가 " + leftRoomID + " 방에서 나감");
+
+			for (RoomInfo r : new Vector<RoomInfo>(roomVC)) {
+				if (r.roomID.equals(leftRoomID)) {
+					String exitMsg = "ExitRoomMsg/탈퇴/***" + clientID + "님이 채팅방에서 나갔습니다.********";
+					// 방의 클라이언트 목록에서 현재 사용자를 빼고, 남은 사람들에게 퇴장 메시지 방송
 					r.RoomClientVC.remove(this);
+					r.broadcastRoomMsg(exitMsg);
+					if (!exited) {
+						sendMsg(exitMsg); // 직접 나간 경우에만 본인에게도 알림 (연결이 끊긴 경우는 보낼 수 없음)
+					}
 					// 방에 남은 사람이 없으면 방 삭제
 					if (r.RoomClientVC.isEmpty()) {
 						roomVC.remove(r); // 방 목록에서 제거
-						broadCast("RoomOut/" + roomID); // 방 삭제 알림
+						broadCast("RoomOut/" + leftRoomID); // 방 삭제 알림
 						broadCast("RoomJlistUpdate/Update"); // 방 목록 갱신 방송
 					}
 					break;
@@ -400,7 +459,8 @@ public class Server2025 extends JFrame implements ActionListener {
 
 		private void broadCast(String str) {
 			// 전체 접속 클라이언트에게 같은 메시지 방송
-			for (ClientInfo c : clientVC) {
+			// [오류 수정] 복사본으로 반복 → 반복 중에 누가 접속/퇴장해도 ConcurrentModificationException이 나지 않음
+			for (ClientInfo c : new Vector<ClientInfo>(clientVC)) {
 				c.sendMsg(str);
 			}
 		}
@@ -422,7 +482,7 @@ public class Server2025 extends JFrame implements ActionListener {
 			}
 			if (clientSocket != null && !clientSocket.isClosed()) {
 				clientSocket.close();
-				textArea.append(clientID + " Client Socket 종료.\n");
+				appendLog(clientID + " Client Socket 종료.\n");
 			}
 		}
 	}
@@ -441,7 +501,7 @@ public class Server2025 extends JFrame implements ActionListener {
 
 		public void broadcastRoomMsg(String message) {
 			// 이 방에 속한 모든 클라이언트에게 메시지 방송
-			for (ClientInfo c : RoomClientVC) {
+			for (ClientInfo c : new Vector<ClientInfo>(RoomClientVC)) { // [오류 수정] 복사본으로 반복
 				c.sendMsg(message);
 			}
 		}
@@ -450,4 +510,4 @@ public class Server2025 extends JFrame implements ActionListener {
 	public static void main(String[] args) {
 		new Server2025();
 	}
-}
+}

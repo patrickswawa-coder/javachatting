@@ -5,11 +5,12 @@ import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.KeyEvent;
 import java.awt.event.KeyListener;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
-import java.util.StringTokenizer;
 import java.util.Vector;
 
 import javax.swing.ImageIcon;
@@ -22,6 +23,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 
 public class Client2025 extends JFrame implements ActionListener, KeyListener {
@@ -63,8 +65,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	private DataOutputStream dos; // 서버로 데이터를 보내는 스트림
 
 	// 기타
-	StringTokenizer st; // 메시지 파싱을 위한 토크나이저
 	private boolean socketEstablished = false; // 소켓 연결 성공 여부 플래그
+	private volatile boolean exiting = false; // [오류 수정] 종료 처리 중인지 (종료 알림 창이 두 번 뜨지 않게)
 
 	public Client2025() {
 		initializeLoginGUI();
@@ -131,7 +133,15 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	}
 
 	void initializeMainGUI() {
-		setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+		// [오류 수정] X 버튼으로 닫아도 '채팅종료'와 똑같이 서버에 알리고 종료
+		// (그냥 꺼지면 서버의 채팅방 멤버 목록에 유령 사용자가 남던 문제)
+		setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+		addWindowListener(new WindowAdapter() {
+			@Override
+			public void windowClosing(WindowEvent e) {
+				handleClientExitButtonClick();
+			}
+		});
 		setBounds(600, 100, 510, 460);
 		contentPane = new JPanel();
 		contentPane.setBorder(new EmptyBorder(5, 5, 5, 5));
@@ -203,6 +213,19 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 서버 연결 시도
 	public void connectToServer() {
 		if (!socketEstablished) { // 이미 연결되지 않았을 경우에만 시도
+			// [오류 수정] 빈 ID나 '/'가 들어간 ID로는 접속하지 않음
+			// (빈 ID가 접속하면 다른 사람들의 메시지 수신이 멈추던 문제)
+			String id = clientID_tf.getText().trim();
+			if (id.isEmpty()) {
+				showErrorMessage("ID를 입력하세요.", "로그인 오류");
+				clientID_tf.requestFocus();
+				return;
+			}
+			if (id.contains("/")) {
+				showErrorMessage("ID에는 '/' 문자를 쓸 수 없습니다.", "로그인 오류");
+				clientID_tf.requestFocus();
+				return;
+			}
 			try {
 				serverIP = serverIP_tf.getText().trim();
 				serverPort = Integer.parseInt(serverPort_tf.getText().trim());
@@ -229,14 +252,16 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		try {
 			String msg = dis.readUTF(); // 서버로부터 응답 메시지 수신
-			if ("DuplicateClientID".equals(msg)) {
-				// ID 중복 실패 처리
-				JOptionPane.showMessageDialog(this, "이미 사용중인 ID입니다.", "중복 ID", JOptionPane.ERROR_MESSAGE);
+			if ("DuplicateClientID".equals(msg) || "InvalidClientID".equals(msg)) {
+				// ID 중복(또는 사용할 수 없는 ID) 실패 처리
+				String reason = "DuplicateClientID".equals(msg) ? "이미 사용중인 ID입니다." : "사용할 수 없는 ID입니다.";
+				JOptionPane.showMessageDialog(loginGUI, reason + "\n다른 ID를 입력하세요.", "로그인 실패",
+						JOptionPane.ERROR_MESSAGE);
+				// [오류 수정] 프로그램을 끄지 않고 연결만 정리 → 다른 ID로 다시 로그인 가능
+				closeSocket();
+				socketEstablished = false;
 				clientID_tf.setText("");
 				clientID_tf.requestFocus();
-				socketEstablished = false;
-				socket.close();
-				System.exit(0); // 애플리케이션 종료
 
 			} else if ("GoodClientID".equals(msg)) {
 				// ID 등록 성공 처리 (서버 코드에 GoodClientID 전송 부분이 없지만 로직상 필요)
@@ -264,10 +289,21 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 					while (true) {
 						msg = dis.readUTF(); // 메시지 수신 대기
 						System.out.println("서버로부터 받은 메시지: " + msg);
-						parseMsg(msg); // 수신한 메시지 파싱 및 처리
+						// [오류 수정] 화면 변경은 Swing 스레드(EDT)에서 처리하고,
+						// 잘못된 메시지 하나 때문에 수신 스레드가 멈추지 않게 예외를 잡음
+						final String received = msg;
+						SwingUtilities.invokeLater(() -> {
+							try {
+								parseMsg(received); // 수신한 메시지 파싱 및 처리
+							} catch (RuntimeException ex) {
+								System.out.println("잘못된 메시지 무시: " + received);
+							}
+						});
 					}
 				} catch (IOException e) {
-					handleServerShutdown(); // 통신 오류 발생 시
+					if (!exiting) { // [오류 수정] 직접 종료한 경우에는 '서버 종료' 창을 띄우지 않음
+						SwingUtilities.invokeLater(() -> handleServerShutdown()); // 통신 오류 발생 시
+					}
 				}
 			}
 		}).start();
@@ -284,9 +320,12 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 	// 수신한 메시지 파싱 및 프로토콜 처리
 	void parseMsg(String msg) {
-		st = new StringTokenizer(msg, "/"); // '/' 구분자로 메시지 분리
-		String protocol = st.nextToken();
-		String message = st.nextToken(); // 첫 번째 인자 (대부분 ID나 방 이름)
+		// [오류 수정] '/' 기준으로 최대 3조각으로만 나눔 → 채팅·쪽지 내용에 '/'가 있어도 잘리지 않고,
+		// 인자가 비어 있어도(예: "NewClient/") 예외로 수신이 멈추지 않음
+		String[] parts = msg.split("/", 3);
+		String protocol = parts[0];
+		String message = parts.length > 1 ? parts[1] : ""; // 첫 번째 인자 (대부분 ID나 방 이름)
+		String content = parts.length > 2 ? parts[2] : ""; // 나머지 내용 전체 (쪽지, 알림, 채팅)
 
 		// 프로토콜 종류에 따라 분기 처리
 		switch (protocol) {
@@ -296,7 +335,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "Note": // 쪽지 처리
-			String note = st.nextToken(); // 쪽지 내용
+			String note = content; // 쪽지 내용
 			showMessageBox(note, message + "님으로부터 쪽지"); // 쪽지 알림 창 표시
 			break;
 
@@ -314,7 +353,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "JoinRoomMsg": // 방 참여/탈퇴 알림 메시지 처리
-			String msg2 = st.nextToken(); // 알림 메시지 내용
+			String msg2 = content; // 알림 메시지 내용
 			appendToChatArea(message + ": " + msg2); // 채팅창에 메시지 추가
 			break;
 
@@ -323,7 +362,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "SendMsg": // 채팅 메시지 수신 처리
-			String chatMsg = st.nextToken(); // 채팅 메시지 내용
+			String chatMsg = content; // 채팅 메시지 내용
 			appendToChatArea(message + "님이 전송: " + chatMsg); // 채팅창에 메시지 추가
 			break;
 
@@ -349,7 +388,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			break;
 
 		case "ExitRoomMsg": // 다른 클라이언트의 방 탈퇴 메시지 처리
-			String exitMsg = st.nextToken();
+			String exitMsg = content;
 			appendToChatArea(message + ": " + exitMsg); // 채팅창에 메시지 추가
 			break;
 
@@ -418,6 +457,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 	// 서버 종료 시 처리
 	private void handleServerShutdown() {
+		if (exiting) {
+			return; // [오류 수정] 이미 종료 처리 중이면 다시 하지 않음
+		}
+		exiting = true;
 		try {
 			closeSocket(); // 소켓 닫기 (안전하게 정리)
 			clientVC.removeAllElements(); // 클라이언트 목록 초기화
@@ -444,6 +487,8 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 채팅창에 메시지 추가.
 	private void appendToChatArea(String message) {
 		chatArea.append(message + "\n");
+		// [오류 수정] 새 메시지가 오면 항상 맨 아래로 스크롤
+		chatArea.setCaretPosition(chatArea.getDocument().getLength());
 	}
 
 	// 정보 메시지 박스 표시
@@ -502,6 +547,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			System.out.println("방 생성 취소 또는 이름 미입력");
 			return;
 		}
+		if (roomName.contains("/")) { // [오류 수정] '/'는 메시지 구분자라 방 이름에 쓸 수 없음
+			showErrorMessage("방 이름에는 '/' 문자를 쓸 수 없습니다.", "알림");
+			return;
+		}
 		sendMsg("CreateRoom/" + roomName.trim()); // 서버로 방 생성 요청 프로토콜 전송
 	}
 
@@ -533,6 +582,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 	// 채팅 종료 버튼 클릭 처리 (전체 종료)
 	private void handleClientExitButtonClick() {
+		exiting = true; // [오류 수정] 직접 종료 중임을 표시 (서버 종료 알림 창이 뜨지 않게)
 		if (!myRoomID.isEmpty()) { // 현재 참여 중인 방이 있다면
 			sendMsg("ExitRoom/" + myRoomID); // 서버에 방 탈퇴 알림
 		}
@@ -607,4 +657,4 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	public static void main(String[] args) {
 		new Client2025(); 
 	}
-}
+}
