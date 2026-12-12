@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.prefs.Preferences;
 
 import javax.swing.UIManager;
+import javax.swing.text.StyleContext;
 import javax.swing.plaf.FontUIResource;
 
 import com.formdev.flatlaf.FlatDarkLaf;
@@ -55,10 +56,13 @@ public final class ChatTheme {
 		UIManager.put("List.selectionInsets", new Insets(1, 2, 1, 2));
 
 		// 한글이 깔끔하게 보이도록 맑은 고딕 사용 (없으면 기본 글꼴)
+		// [수정] new Font(...) 대신 StyleContext.getFont(...): 맑은 고딕에 없는 글자(이모지 등)는
+		// 다른 글꼴로 대신 그려 주는 "대체 글꼴"이 붙은 글꼴을 돌려줌 → 이모지가 네모(□)로 깨지는 것을 줄임
 		List<String> fonts = Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames());
 		for (String name : new String[] { "맑은 고딕", "Malgun Gothic", "Apple SD Gothic Neo" }) {
 			if (fonts.contains(name)) {
-				UIManager.put("defaultFont", new FontUIResource(name, Font.PLAIN, 13));
+				Font f = StyleContext.getDefaultStyleContext().getFont(name, Font.PLAIN, 13);
+				UIManager.put("defaultFont", new FontUIResource(f));
 				break;
 			}
 		}
@@ -80,6 +84,26 @@ public final class ChatTheme {
 		}
 		FlatLaf.updateUI();
 		PREFS.putBoolean(PREF_DARK, toDark);
+	}
+
+	/**
+	 * [추가] 이모지 고르기 창에 쓸 글꼴.
+	 * 이모지 전용 글꼴(윈도우: Segoe UI Emoji, 맥: Apple Color Emoji)이 있으면 그것을, 없으면 기본 글꼴.
+	 * (자바 Swing은 컬러 이모지를 지원하지 않아 흑백으로 보일 수 있음)
+	 */
+	public static Font emojiFont(float size) {
+		List<String> fonts = Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames());
+		for (String name : new String[] { "Segoe UI Emoji", "Segoe UI Symbol", "Apple Color Emoji", "Noto Color Emoji",
+				"Noto Emoji" }) {
+			if (fonts.contains(name)) {
+				return StyleContext.getDefaultStyleContext().getFont(name, Font.PLAIN, Math.round(size));
+			}
+		}
+		Font base = UIManager.getFont("defaultFont");
+		if (base == null) {
+			base = UIManager.getFont("Label.font");
+		}
+		return base.deriveFont(size);
 	}
 
 	public static boolean isDark() {

@@ -243,6 +243,7 @@ public class Server2025 extends JFrame implements ActionListener {
 		private String clientID = "";
 		private String roomID = ""; // 현재 클라이언트가 들어가 있는 채팅방 ID
 		private boolean exited = false; // [추가] 퇴장 처리가 두 번 실행되지 않도록
+		private volatile String status = "online"; // [추가] 접속 상태: online(온라인) / away(자리비움) / busy(다른 용무 중)
 
 		public ClientInfo(Socket socket) {
 			try {
@@ -311,6 +312,12 @@ public class Server2025 extends JFrame implements ActionListener {
 					// 새 클라이언트에게 기존 클라이언트 목록 전송
 					for (ClientInfo c : clientVC) {
 						sendMsg("OldClient/" + c.clientID);
+					}
+					// [추가] 기존 접속자 중 '온라인'이 아닌 사람의 상태도 알려줌 (온라인은 기본값이라 생략)
+					for (ClientInfo c : clientVC) {
+						if (!"online".equals(c.status)) {
+							sendMsg("Status/" + c.clientID + "/" + c.status);
+						}
 					}
 
 					// 기존 클라이언트들에게 새 클라이언트 접속을 방송
@@ -411,6 +418,9 @@ public class Server2025 extends JFrame implements ActionListener {
 				break;
 			case "SendImage": // [추가] 사진 전송
 				handleSendImageProtocol(message, rest);
+				break;
+			case "Status": // [추가] 접속 상태 변경
+				handleStatusProtocol(message);
 				break;
 			default:
 				log("알 수 없는 프로토콜: " + protocol);
@@ -579,6 +589,19 @@ public class Server2025 extends JFrame implements ActionListener {
 				return; // 숫자가 아니면 무시
 			}
 			r.broadcastReadCounts(r.markRead(this, lastRead));
+		}
+
+		// [추가] 접속 상태 변경: Status/상태 (online, away, busy 중 하나)
+		// → 전체 접속자(본인 포함)에게 Status/아이디/상태
+		private void handleStatusProtocol(String newStatus) {
+			if (!newStatus.equals("online") && !newStatus.equals("away") && !newStatus.equals("busy")) {
+				return; // 정해진 값이 아니면 무시
+			}
+			if (newStatus.equals(status)) {
+				return; // 바뀐 게 없으면 방송하지 않음
+			}
+			status = newStatus;
+			broadCast("Status/" + clientID + "/" + status);
 		}
 
 		// [추가] 입력 중 표시: Typing/방이름/on|off

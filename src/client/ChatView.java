@@ -26,8 +26,12 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -45,6 +49,8 @@ import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.text.BadLocationException;
+import javax.swing.text.DefaultHighlighter;
+import javax.swing.text.Highlighter;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
@@ -78,6 +84,10 @@ public class ChatView extends JScrollPane {
 		int unread; // [추가] 아직 안 읽은 사람 수
 		BufferedImage image; // [추가] 사진 메시지면 사진 (아니면 null)
 		boolean isImage; // [추가] 사진 메시지인지 (사진을 열지 못했어도 true)
+		boolean mentioned; // [추가] 나를 @멘션한 메시지인지
+		boolean searchHit; // [추가] 지금 검색어가 들어 있는 메시지인지
+		boolean searchCurrent; // [추가] 검색 결과 중 지금 보고 있는 메시지인지
+		int docStart = -1, docEnd = -1; // [추가] 목록형 화면에서 내용 글자의 위치 (검색 강조용)
 
 		Message(Type type, String sender, String target, String text, boolean mine) {
 			this(type, sender, target, text, mine, 0, 0);
@@ -106,6 +116,18 @@ public class ChatView extends JScrollPane {
 	private BubbleList bubbleList; // 말풍선 화면
 	private boolean stickToBottom = true; // 사용자가 맨 아래를 보고 있는지
 	private int lastScrollValue = 0;
+
+	// [추가] 멘션: 내 아이디 (이 아이디가 @로 불리면 강조)
+	private String myId = "";
+	// [추가] @아이디 를 찾는 규칙: 맨 앞이나 공백 뒤의 @ + 아이디 글자 1~12개
+	static final Pattern MENTION = Pattern.compile("(?<![^\\s])@([가-힣A-Za-z0-9_-]{1,12})");
+	/** [추가] 방 사람 모두를 부르는 특별 멘션 */
+	public static final String MENTION_ALL = "모두";
+
+	// [추가] 대화 검색
+	private String searchQuery = ""; // 지금 검색어 (빈 문자열이면 검색 안 함)
+	private final List<Message> hits = new ArrayList<>(); // 검색어가 들어 있는 메시지들 (오래된 순)
+	private int hitIndex = -1; // hits 중 지금 보고 있는 것
 
 	public ChatView() {
 		pane = new JTextPane();
@@ -206,7 +228,202 @@ public class ChatView extends JScrollPane {
 	/** 채팅창 비우기 (방을 옮길 때) */
 	public void clear() {
 		messages.clear();
+		hits.clear(); // [추가] 검색 결과도 비움
+		hitIndex = -1;
 		rerender();
+	}
+
+	// ===================== [추가] 멘션 =====================
+
+	/** 내 아이디 설정 (로그인 후 한 번) */
+	public void setMyId(String id) {
+		myId = id == null ? "" : id;
+	}
+
+	/**
+	 * text 안에서 id가 @멘션되었는지. "@지수 안녕", "안녕 @지수!" → 지수를 부름.
+	 * "@지수님", "@지수야"처럼 호칭/조사가 붙어도 지수를 부른 것으로 봄. "@모두"는 모든 사람을 부름.
+	 */
+	public static boolean isMentioned(String text, String id) {
+		if (text == null || id == null || id.isEmpty()) {
+			return false;
+		}
+		Matcher m = MENTION.matcher(text);
+		while (m.find()) {
+			String name = m.group(1);
+			if (name.equals(id) || name.equals(MENTION_ALL)) {
+				return true;
+			}
+			if (name.startsWith(id) && MENTION_SUFFIXES.contains(name.substring(id.length()))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** [추가] @아이디 뒤에 붙어도 되는 호칭/조사 (예: @지수님, @지수야) */
+	private static final java.util.Set<String> MENTION_SUFFIXES = new java.util.HashSet<>(java.util.Arrays.asList("님",
+			"씨", "아", "야", "이", "가", "은", "는", "도", "한테", "에게", "님아", "님은", "님도"));
+
+	// ===================== [추가] 대화 검색 =====================
+
+	/**
+	 * 검색어가 들어 있는 메시지를 찾고, 가장 최근 결과로 이동. 대소문자 구분 없음.
+	 * @return 찾은 메시지 수
+	 */
+	public int search(String query) {
+		searchQuery = query == null ? "" : query.trim();
+		for (Message m : hits) {
+			m.searchHit = false;
+			m.searchCurrent = false;
+		}
+		hits.clear();
+		hitIndex = -1;
+		if (!searchQuery.isEmpty()) {
+			String q = searchQuery.toLowerCase(Locale.ROOT);
+			for (Message m : messages) {
+				if (m.type != Type.SYSTEM && searchableText(m).toLowerCase(Locale.ROOT).contains(q)) {
+					m.searchHit = true;
+					hits.add(m);
+				}
+			}
+			hitIndex = hits.size() - 1; // 채팅은 최근 것부터 보는 게 자연스러움
+		}
+		showCurrentHit();
+		return hits.size();
+	}
+
+	/** 더 오래된 결과로 (위로) */
+	public void previousHit() {
+		if (!hits.isEmpty()) {
+			hitIndex = (hitIndex - 1 + hits.size()) % hits.size();
+			showCurrentHit();
+		}
+	}
+
+	/** 더 최근 결과로 (아래로) */
+	public void nextHit() {
+		if (!hits.isEmpty()) {
+			hitIndex = (hitIndex + 1) % hits.size();
+			showCurrentHit();
+		}
+	}
+
+	/** 검색 끝내기: 강조를 모두 지움 */
+	public void clearSearch() {
+		search("");
+	}
+
+	/** 지금 보고 있는 결과 번호 (1부터, 결과가 없으면 0) */
+	public int getHitPosition() {
+		return hitIndex + 1;
+	}
+
+	public int getHitCount() {
+		return hits.size();
+	}
+
+	String getSearchQuery() {
+		return searchQuery;
+	}
+
+	/** 검색 대상 글자: 사진은 파일 이름 */
+	private static String searchableText(Message m) {
+		return m.text;
+	}
+
+	/** 지금 결과를 강조하고 그 위치로 스크롤 */
+	private void showCurrentHit() {
+		Message current = hitIndex >= 0 ? hits.get(hitIndex) : null;
+		for (Message m : hits) {
+			m.searchCurrent = m == current;
+		}
+		if (bubbleMode) {
+			bubbleList.refreshSearch(searchQuery);
+			if (current != null) {
+				bubbleList.validate();
+				JComponent row = bubbleList.rowOf(current);
+				if (row != null) {
+					Rectangle r = row.getBounds();
+					// 결과가 화면 가운데쯤 오도록 위아래로 여유를 줌
+					int margin = Math.max(0, (getViewport().getHeight() - r.height) / 2);
+					r.y = Math.max(0, r.y - margin);
+					r.height += margin * 2;
+					bubbleList.scrollRectToVisible(r);
+				}
+			}
+		} else {
+			applyTextHighlights();
+			if (current != null && current.docStart >= 0) {
+				scrollTextTo(current.docStart, true);
+			}
+		}
+		stickToBottom = isScrolledToBottom();
+	}
+
+	/** 목록형 화면에서 pos 위치가 화면 가운데쯤 오도록 스크롤 (화면 배치가 아직 안 끝났으면 잠시 뒤 다시) */
+	private void scrollTextTo(int pos, boolean retry) {
+		try {
+			pane.validate();
+			java.awt.geom.Rectangle2D r2 = pane.modelToView2D(pos);
+			if (r2 == null) {
+				if (retry) {
+					SwingUtilities.invokeLater(() -> scrollTextTo(pos, false));
+				}
+				return;
+			}
+			Rectangle r = r2.getBounds();
+			int margin = Math.max(0, getViewport().getHeight() / 2 - r.height);
+			r.y = Math.max(0, r.y - margin);
+			r.height += margin * 2;
+			pane.scrollRectToVisible(r);
+		} catch (BadLocationException e) {
+			// 무시
+		}
+	}
+
+	/** 목록형 화면에서 검색어 글자에 형광펜 표시 (지금 결과는 주황, 나머지는 노랑) */
+	private void applyTextHighlights() {
+		Highlighter h = pane.getHighlighter();
+		h.removeAllHighlights();
+		if (searchQuery.isEmpty()) {
+			return;
+		}
+		String all;
+		try {
+			all = pane.getDocument().getText(0, pane.getDocument().getLength()).toLowerCase(Locale.ROOT);
+		} catch (BadLocationException e) {
+			return;
+		}
+		String q = searchQuery.toLowerCase(Locale.ROOT);
+		Highlighter.HighlightPainter normal = new DefaultHighlighter.DefaultHighlightPainter(highlightColor(false));
+		Highlighter.HighlightPainter strong = new DefaultHighlighter.DefaultHighlightPainter(highlightColor(true));
+		for (Message m : hits) {
+			if (m.docStart < 0) {
+				continue;
+			}
+			int from = m.docStart;
+			while (true) {
+				int i = all.indexOf(q, from);
+				if (i < 0 || i + q.length() > m.docEnd) {
+					break;
+				}
+				try {
+					h.addHighlight(i, i + q.length(), m.searchCurrent ? strong : normal);
+				} catch (BadLocationException e) {
+					break;
+				}
+				from = i + q.length();
+			}
+		}
+	}
+
+	/** 검색 형광펜 색 */
+	static Color highlightColor(boolean current) {
+		if (current) {
+			return ChatTheme.isDark() ? new Color(0xC2410C) : new Color(0xFDBA74);
+		}
+		return ChatTheme.isDark() ? new Color(0x854D0E) : new Color(0xFEF08A);
 	}
 
 	/** 말풍선 ↔ 목록형 전환 */
@@ -250,13 +467,28 @@ public class ChatView extends JScrollPane {
 	// ===================== 내부 처리 =====================
 
 	private void add(Message m) {
+		// [추가] 남이 보낸 채팅/귓속말에서 나를 @멘션했는지 표시
+		m.mentioned = !m.mine && m.type != Type.SYSTEM && !m.isImage && isMentioned(m.text, myId);
+		// [추가] 검색 중이면 새 메시지도 검색 결과에 포함 (지금 보고 있는 위치는 그대로)
+		if (!searchQuery.isEmpty() && m.type != Type.SYSTEM
+				&& searchableText(m).toLowerCase(Locale.ROOT).contains(searchQuery.toLowerCase(Locale.ROOT))) {
+			m.searchHit = true;
+			hits.add(m);
+		}
 		messages.add(m);
 		if (bubbleMode) {
 			bubbleList.addMessage(m, messages.size() >= 2 ? messages.get(messages.size() - 2) : null);
 		} else {
 			renderText(m);
+			applyTextHighlights();
 		}
-		scrollToBottom();
+		// [수정] 위로 스크롤해서 예전 대화를 읽는 중이면 끌어내리지 않음 (내가 보낸 메시지는 항상 맨 아래로)
+		// 기존: 메시지가 올 때마다 무조건 맨 아래로 이동
+		if (stickToBottom || m.mine) {
+			scrollToBottom();
+		} else {
+			bubbleList.revalidate();
+		}
 	}
 
 	/** 테마가 바뀌면 Swing이 자동으로 호출함 → 새 색으로 다시 그림 */
@@ -299,6 +531,7 @@ public class ChatView extends JScrollPane {
 			for (Message m : messages) {
 				renderText(m);
 			}
+			applyTextHighlights(); // [추가]
 		}
 		scrollToBottom();
 	}
@@ -333,14 +566,21 @@ public class ChatView extends JScrollPane {
 				insert(doc, "  " + m.timeText() + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
 				paragraph(doc, start, doc.getLength() - start, StyleConstants.ALIGN_LEFT, 10);
 				int body = doc.getLength();
+				m.docStart = body; // [추가] 검색 강조용 위치
 				if (m.image != null) { // [추가] 사진은 작은 미리보기로
 					SimpleAttributeSet icon = new SimpleAttributeSet();
 					StyleConstants.setIcon(icon, new ImageIcon(ImageBubble.scaledCopy(m.image, 160)));
 					insert(doc, " ", icon);
 					insert(doc, "\n", style(ChatTheme.text(), base.getSize(), false, false));
 				} else {
-					insert(doc, m.text + "\n", style(ChatTheme.text(), base.getSize() + 1, false, false));
+					SimpleAttributeSet a = style(ChatTheme.text(), base.getSize() + 1, false, false);
+					if (m.mentioned) { // [추가] 나를 부른 메시지는 노란 배경
+						StyleConstants.setBackground(a, mentionColor());
+						StyleConstants.setBold(a, true);
+					}
+					insert(doc, m.text + "\n", a);
 				}
+				m.docEnd = doc.getLength();
 				paragraph(doc, body, doc.getLength() - body, StyleConstants.ALIGN_LEFT, 2);
 				break;
 			}
@@ -349,7 +589,13 @@ public class ChatView extends JScrollPane {
 				insert(doc, "  " + m.timeText() + "\n", style(ChatTheme.muted(), base.getSize() - 2, false, false));
 				paragraph(doc, start, doc.getLength() - start, StyleConstants.ALIGN_LEFT, 10);
 				int body = doc.getLength();
-				insert(doc, m.text + "\n", style(ChatTheme.whisper(), base.getSize() + 1, false, true));
+				m.docStart = body; // [추가]
+				SimpleAttributeSet a = style(ChatTheme.whisper(), base.getSize() + 1, false, true);
+				if (m.mentioned) { // [추가]
+					StyleConstants.setBackground(a, mentionColor());
+				}
+				insert(doc, m.text + "\n", a);
+				m.docEnd = doc.getLength();
 				paragraph(doc, body, doc.getLength() - body, StyleConstants.ALIGN_LEFT, 2);
 				break;
 			}
@@ -363,6 +609,11 @@ public class ChatView extends JScrollPane {
 		} catch (BadLocationException e) {
 			// 무시
 		}
+	}
+
+	/** [추가] 나를 멘션한 메시지의 배경색 (연한 노랑 / 다크 모드는 진한 황토) */
+	static Color mentionColor() {
+		return ChatTheme.isDark() ? new Color(0x5C4813) : new Color(0xFFF3C4);
 	}
 
 	private static void insert(StyledDocument doc, String s, SimpleAttributeSet a) throws BadLocationException {
@@ -397,6 +648,9 @@ public class ChatView extends JScrollPane {
 
 		private int lastWidth = -1;
 		private final Map<Integer, JLabel> unreadLabels = new HashMap<>(); // [추가] 메시지 번호 → 안 읽은 수 라벨
+		private final Map<Message, JComponent> rows = new IdentityHashMap<>(); // [추가] 메시지 → 그 줄 (검색 스크롤용)
+		private final Map<Message, JComponent> contents = new IdentityHashMap<>(); // [추가] 메시지 → 말풍선
+		String searchQuery = ""; // [추가] 말풍선 안에서 형광펜 칠할 검색어
 
 		BubbleList() {
 			setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
@@ -430,17 +684,36 @@ public class ChatView extends JScrollPane {
 			boolean continued = m.type == Type.CHAT && prev != null && prev.type == Type.CHAT
 					&& prev.sender.equals(m.sender) && prev.mine == m.mine;
 			add(Box.createVerticalStrut(continued ? 3 : 10));
+			JComponent row;
 			switch (m.type) {
 			case SYSTEM:
-				add(systemRow(m));
+				row = systemRow(m);
 				break;
 			case WHISPER:
-				add(m.mine ? myRow(m, true) : otherRow(m, false, true));
+				row = m.mine ? myRow(m, true) : otherRow(m, false, true);
 				break;
 			case CHAT:
 			default:
-				add(m.mine ? myRow(m, false) : otherRow(m, continued, false));
+				row = m.mine ? myRow(m, false) : otherRow(m, continued, false);
 				break;
+			}
+			rows.put(m, row);
+			add(row);
+		}
+
+		/** [추가] 메시지가 그려진 줄 */
+		JComponent rowOf(Message m) {
+			return rows.get(m);
+		}
+
+		/** [추가] 검색어가 바뀌면 말풍선마다 형광펜과 테두리를 다시 칠함 */
+		void refreshSearch(String query) {
+			searchQuery = query;
+			for (JComponent c : contents.values()) {
+				if (c instanceof Bubble) {
+					((Bubble) c).applyHighlights();
+				}
+				c.repaint();
 			}
 		}
 
@@ -513,10 +786,14 @@ public class ChatView extends JScrollPane {
 
 		// [추가] 사진 메시지는 사진 말풍선, 나머지는 글자 말풍선
 		private JComponent contentBubble(Message m, int kind) {
+			JComponent c;
 			if (m.image != null) {
-				return new ImageBubble(m.image, m.text.substring("[사진] ".length()), this);
+				c = new ImageBubble(m, m.image, m.text.substring("[사진] ".length()), this);
+			} else {
+				c = new Bubble(m, kind, this);
 			}
-			return new Bubble(m.text, kind, this);
+			contents.put(m, c); // [추가]
+			return c;
 		}
 
 		// [추가] 말풍선 옆 [안 읽은 수 / 시간] 묶음 (카톡처럼 숫자는 시간 위, 모두 읽으면 숫자가 사라짐)
@@ -554,6 +831,8 @@ public class ChatView extends JScrollPane {
 		// [추가] 모든 줄을 지울 때 숫자 라벨 목록도 비움
 		void clearRows() {
 			unreadLabels.clear();
+			rows.clear(); // [추가]
+			contents.clear();
 			removeAll();
 		}
 
@@ -660,8 +939,11 @@ public class ChatView extends JScrollPane {
 		private final JTextArea textArea;
 		private final int kind;
 		private final BubbleList owner;
+		private final Message msg; // [추가] 멘션/검색 표시에 필요
 
-		Bubble(String text, int kind, BubbleList owner) {
+		Bubble(Message msg, int kind, BubbleList owner) {
+			this.msg = msg;
+			String text = msg.text;
 			this.kind = kind;
 			this.owner = owner;
 			setLayout(null);
@@ -677,6 +959,16 @@ public class ChatView extends JScrollPane {
 					super.updateUI();
 					setBorder(null);
 					setOpaque(false);
+					// [추가] 테마가 바뀌면 형광펜 도구가 새로 만들어지므로 @멘션/검색 강조를 다시 칠함
+					if (textArea != null) {
+						applyHighlights();
+					}
+				}
+
+				// [추가] 말풍선이 새로 생길 때 글자 커서를 보여주려고 채팅창을 저절로 스크롤하지 않도록 막음
+				// (위로 스크롤해서 예전 대화를 읽는 중에 화면이 움직이던 원인)
+				@Override
+				public void scrollRectToVisible(Rectangle r) {
 				}
 			};
 			textArea.setLineWrap(true);
@@ -689,6 +981,46 @@ public class ChatView extends JScrollPane {
 			textArea.setForeground(textColor());
 			textArea.setBackground(new Color(0, 0, 0, 0));
 			add(textArea);
+			applyHighlights(); // [추가]
+		}
+
+		/** [추가] 말풍선 글자 위 형광펜: @아이디 부분(연하게) + 검색어(노랑/주황) */
+		void applyHighlights() {
+			Highlighter h = textArea.getHighlighter();
+			if (h == null) {
+				return;
+			}
+			h.removeAllHighlights();
+			String text = textArea.getText();
+			boolean onAccent = kind == MINE; // 보라 말풍선 위에서는 흰색 계열로
+			try {
+				Highlighter.HighlightPainter mentionPaint = new DefaultHighlighter.DefaultHighlightPainter(
+						onAccent ? new Color(255, 255, 255, 70) : withAlpha(ChatTheme.accent(), 55));
+				Matcher m = MENTION.matcher(text);
+				while (m.find()) {
+					h.addHighlight(m.start(), m.end(), mentionPaint);
+				}
+				String q = owner.searchQuery;
+				if (msg.searchHit && q != null && !q.isEmpty()) {
+					Highlighter.HighlightPainter searchPaint = new DefaultHighlighter.DefaultHighlightPainter(
+							onAccent ? new Color(255, 255, 255, msg.searchCurrent ? 150 : 90)
+									: highlightColor(msg.searchCurrent));
+					String lower = text.toLowerCase(Locale.ROOT);
+					String lq = q.toLowerCase(Locale.ROOT);
+					int from = 0;
+					int i;
+					while ((i = lower.indexOf(lq, from)) >= 0) {
+						h.addHighlight(i, i + lq.length(), searchPaint);
+						from = i + lq.length();
+					}
+				}
+			} catch (BadLocationException e) {
+				// 무시
+			}
+		}
+
+		private static Color withAlpha(Color c, int alpha) {
+			return new Color(c.getRed(), c.getGreen(), c.getBlue(), alpha);
 		}
 
 		private Color bubbleColor() {
@@ -699,6 +1031,10 @@ public class ChatView extends JScrollPane {
 			case WHISPER:
 				return dark ? new Color(0x3C3489) : new Color(0xEEEDFE);
 			default:
+				// [추가] 나를 @멘션한 메시지는 노란 말풍선
+				if (msg.mentioned) {
+					return mentionColor();
+				}
 				return dark ? new Color(0x45484D) : new Color(0xEFEFF3);
 			}
 		}
@@ -772,6 +1108,18 @@ public class ChatView extends JScrollPane {
 				g2.setStroke(new BasicStroke(1f));
 				g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, ARC, ARC);
 			}
+			// [추가] 멘션 말풍선은 주황 테두리
+			if (msg.mentioned && kind == OTHER) {
+				g2.setColor(new Color(0xE8A317));
+				g2.setStroke(new BasicStroke(1.5f));
+				g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, ARC, ARC);
+			}
+			// [추가] 검색 결과 중 지금 보고 있는 말풍선은 두꺼운 주황 테두리
+			if (msg.searchCurrent) {
+				g2.setColor(new Color(0xF97316));
+				g2.setStroke(new BasicStroke(2.5f));
+				g2.drawRoundRect(1, 1, getWidth() - 3, getHeight() - 3, ARC, ARC);
+			}
 			g2.dispose();
 		}
 	}
@@ -784,10 +1132,12 @@ public class ChatView extends JScrollPane {
 		private final BufferedImage image;
 		private final String fileName;
 		private final BubbleList owner;
+		private final Message msg; // [추가] 검색 표시용
 		private Image cached; // 지금 크기로 줄여 둔 사진 (매번 줄이지 않도록)
 		private Dimension cachedSize;
 
-		ImageBubble(BufferedImage image, String fileName, BubbleList owner) {
+		ImageBubble(Message msg, BufferedImage image, String fileName, BubbleList owner) {
+			this.msg = msg;
 			this.image = image;
 			this.fileName = fileName;
 			this.owner = owner;
@@ -848,6 +1198,11 @@ public class ChatView extends JScrollPane {
 			g2.setClip(null);
 			g2.setColor(ChatTheme.isDark() ? new Color(255, 255, 255, 40) : new Color(0, 0, 0, 30));
 			g2.draw(shape);
+			if (msg.searchCurrent) { // [추가] 검색 결과(파일 이름)로 찾은 사진
+				g2.setColor(new Color(0xF97316));
+				g2.setStroke(new BasicStroke(3f));
+				g2.draw(new RoundRectangle2D.Float(1, 1, d.width - 3, d.height - 3, ARC, ARC));
+			}
 			g2.dispose();
 		}
 

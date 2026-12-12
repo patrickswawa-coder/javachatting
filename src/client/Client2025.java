@@ -9,6 +9,9 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.awt.AWTEvent;
+import java.awt.Taskbar;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
@@ -29,8 +32,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
 
@@ -48,7 +55,9 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
@@ -131,6 +140,35 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// [추가] 읽음 표시
 	private int lastReceivedMsgId = 0; // 지금 방에서 받은 가장 큰 메시지 번호
 	private int lastReadSentId = 0; // 서버에 "여기까지 읽음"으로 알린 번호
+
+	// [추가] 이모지
+	private JButton emojiBtn = new JButton("😊");
+	private static final String[] EMOJIS = { "😀", "😂", "🤣", "😊", "😍", "😘", "😎", "🤔", "😅", "😭", "😡", "😱", "🥳",
+			"😴", "🙄", "😇", "👍", "👎", "👏", "🙏", "👋", "💪", "🙌", "👌", "❤", "💔", "🔥", "✨", "🎉", "💯", "⭐", "☕",
+			"🍕", "🍺", "⚽", "🎮", "📚", "💻", "⏰", "✅" };
+	// 이모지를 그릴 수 없는 컴퓨터를 위한 글자 이모티콘
+	private static final String[] EMOTICONS = { "^^", "^_^", "ㅎㅎ", "ㅋㅋ", "ㅠㅠ", "ㅜㅜ", "-_-", "o_O", "(＾▽＾)",
+			"(ㅠ_ㅠ)", "(￣▽￣)", "(•̀ᴗ•́)و", "♥", "★", "♪", "☆" };
+
+	// [추가] 접속 상태
+	private static final String[] STATUSES = { "online", "away", "busy" };
+	private static final int AUTO_AWAY_MINUTES = 5; // 이 시간 동안 키보드/마우스 입력이 없으면 자동으로 '자리비움'
+	private Map<String, String> statusMap = new HashMap<>(); // 아이디 → 상태 (없으면 online)
+	private String myStatus = "online";
+	private boolean autoAway = false; // 자동으로 자리비움이 된 상태인지 (손을 대면 다시 온라인)
+	private volatile long lastActivity = System.currentTimeMillis();
+	private JButton statusBtn = new JButton();
+
+	// [추가] 대화 검색
+	private JPanel searchBar = new JPanel(new BorderLayout(6, 0));
+	private JTextField searchField = new JTextField();
+	private JLabel searchCountLabel = new JLabel("");
+	private JButton searchPrevBtn = new JButton("이전");
+	private JButton searchNextBtn = new JButton("다음");
+	private JButton searchCloseBtn = new JButton("닫기");
+
+	// [추가] 멘션: 창을 안 보고 있을 때 쌓인 멘션 수 (제목에 표시)
+	private int pendingMentions = 0;
 
 	public Client2025() {
 		initializeLoginGUI();
@@ -256,7 +294,20 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		me.setOpaque(false);
 		myNameLabel.setIconTextGap(10);
 		myNameLabel.putClientProperty("FlatLaf.styleClass", "h4");
-		me.add(myNameLabel, BorderLayout.CENTER);
+		// [추가] 이름 아래에 내 접속 상태 버튼 (누르면 상태 고르기)
+		JPanel nameBox = new JPanel();
+		nameBox.setOpaque(false);
+		nameBox.setLayout(new BoxLayout(nameBox, BoxLayout.Y_AXIS));
+		myNameLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
+		statusBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
+		statusBtn.putClientProperty("JButton.buttonType", "toolBarButton");
+		statusBtn.putClientProperty("FlatLaf.styleClass", "small");
+		statusBtn.setFocusable(false);
+		statusBtn.setToolTipText("내 접속 상태 바꾸기");
+		updateStatusButton();
+		nameBox.add(myNameLabel);
+		nameBox.add(statusBtn);
+		me.add(nameBox, BorderLayout.CENTER);
 		themeBtn.putClientProperty("JButton.buttonType", "toolBarButton");
 		themeBtn.setFocusable(false);
 		me.add(themeBtn, BorderLayout.EAST);
@@ -335,11 +386,21 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		saveChatBtn.setToolTipText("대화 내용을 txt 파일로 저장 (Ctrl+S)");
 		JPanel headerBtns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
 		headerBtns.setOpaque(false);
+		JButton searchOpenBtn = new JButton("검색"); // [추가]
+		searchOpenBtn.putClientProperty("JButton.buttonType", "toolBarButton");
+		searchOpenBtn.setFocusable(false);
+		searchOpenBtn.setToolTipText("대화 검색 (Ctrl+F)");
+		searchOpenBtn.addActionListener(e -> openSearch());
+		headerBtns.add(searchOpenBtn);
 		headerBtns.add(saveChatBtn);
 		headerBtns.add(viewModeBtn);
 		headerBtns.add(exitRoomBtn);
 		header.add(headerBtns, BorderLayout.EAST);
-		chat.add(header, BorderLayout.NORTH);
+		// [추가] 헤더 아래에 검색창 (Ctrl+F로 열고 Esc로 닫음)
+		JPanel north = new JPanel(new BorderLayout());
+		north.add(header, BorderLayout.NORTH);
+		north.add(buildSearchBar(), BorderLayout.SOUTH);
+		chat.add(north, BorderLayout.NORTH);
 
 		// 가운데: 채팅 내용
 		chat.add(chatView, BorderLayout.CENTER);
@@ -361,13 +422,48 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		imageBtn.setPreferredSize(new Dimension(64, 38));
 		imageBtn.setToolTipText("사진 보내기 (png, jpg, gif, bmp / 5MB 이하)");
 		imageBtn.setFocusable(false);
+		// [추가] 사진 버튼 왼쪽에 이모지 버튼
+		emojiBtn.setFont(ChatTheme.emojiFont(17f));
+		emojiBtn.setPreferredSize(new Dimension(44, 38));
+		emojiBtn.setToolTipText("이모지");
+		emojiBtn.setFocusable(false);
+		if (emojiBtn.getFont().canDisplayUpTo(emojiBtn.getText()) != -1) {
+			emojiBtn.setText("^^"); // 이모지를 못 그리는 컴퓨터
+		}
+		JPanel leftBtns = new JPanel(new BorderLayout(6, 0));
+		leftBtns.setOpaque(false);
+		leftBtns.add(emojiBtn, BorderLayout.WEST);
+		leftBtns.add(imageBtn, BorderLayout.CENTER);
 		JPanel inputBtns = new JPanel(new BorderLayout(6, 0));
 		inputBtns.setOpaque(false);
-		inputBtns.add(imageBtn, BorderLayout.WEST);
+		inputBtns.add(leftBtns, BorderLayout.WEST);
 		inputBtns.add(sendBtn, BorderLayout.CENTER);
 		input.add(inputBtns, BorderLayout.EAST);
 		chat.add(input, BorderLayout.SOUTH);
 		return chat;
+	}
+
+	// [추가] 대화 검색창: [검색어][1/3][이전][다음][닫기]
+	private JPanel buildSearchBar() {
+		searchBar.setBorder(new LineBorder(false, false, true, false, new Insets(8, 18, 8, 14)));
+		searchField.putClientProperty("JTextField.placeholderText", "대화 검색  (Enter: 다음, Shift+Enter: 이전, Esc: 닫기)");
+		searchField.putClientProperty("JTextField.showClearButton", true);
+		searchBar.add(searchField, BorderLayout.CENTER);
+		JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+		right.setOpaque(false);
+		searchCountLabel.putClientProperty("FlatLaf.styleClass", "small");
+		searchCountLabel.setBorder(new EmptyBorder(0, 4, 0, 6));
+		right.add(searchCountLabel);
+		for (JButton b : new JButton[] { searchPrevBtn, searchNextBtn, searchCloseBtn }) {
+			b.putClientProperty("JButton.buttonType", "toolBarButton");
+			b.setFocusable(false);
+			right.add(b);
+		}
+		searchPrevBtn.setToolTipText("더 예전 결과 (Shift+Enter)");
+		searchNextBtn.setToolTipText("더 최근 결과 (Enter)");
+		searchBar.add(right, BorderLayout.EAST);
+		searchBar.setVisible(false);
+		return searchBar;
 	}
 
 	private JPanel buildMemberPanel() {
@@ -408,6 +504,10 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			@Override
 			public void windowGainedFocus(WindowEvent e) {
 				sendReadIfActive();
+				if (pendingMentions > 0) { // [추가] 창을 보면 멘션 표시 지움
+					pendingMentions = 0;
+					updateTitle();
+				}
 			}
 		});
 		// [추가] 입력 중 표시: 글자를 입력하면 "on", 3초 동안 입력이 없거나 전송/삭제하면 "off"
@@ -442,6 +542,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			}
 		});
 		loginThemeBtn.addActionListener(this);
+		setupFeatureListeners(); // [추가] 이모지, 접속 상태, 대화 검색, 멘션
 
 		// [추가] 창 X 버튼 = 채팅종료 버튼과 똑같이 처리
 		this.addWindowListener(new WindowAdapter() {
@@ -460,6 +561,358 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 				}
 			}
 		});
+	}
+
+	// ===================== [추가] 이모지, 접속 상태, 대화 검색, 멘션 =====================
+
+	private void setupFeatureListeners() {
+		// --- 이모지 ---
+		emojiBtn.addActionListener(e -> showEmojiPopup());
+
+		// --- 접속 상태 ---
+		statusBtn.addActionListener(e -> showStatusPopup());
+		// 키보드나 마우스를 쓰면 "마지막 활동 시간"을 기록 (자동 자리비움 판단용)
+		Toolkit.getDefaultToolkit().addAWTEventListener(e -> onUserActivity(),
+				AWTEvent.KEY_EVENT_MASK | AWTEvent.MOUSE_EVENT_MASK | AWTEvent.MOUSE_MOTION_EVENT_MASK
+						| AWTEvent.MOUSE_WHEEL_EVENT_MASK);
+		// 15초마다 확인해서, 오래 입력이 없으면 자리비움
+		Timer idleTimer = new Timer(15000, e -> checkIdle());
+		idleTimer.start();
+
+		// --- 대화 검색 ---
+		getRootPane().getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+				.put(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK), "openSearch");
+		getRootPane().getActionMap().put("openSearch", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				openSearch();
+			}
+		});
+		searchField.getDocument().addDocumentListener(new DocumentListener() {
+			@Override
+			public void insertUpdate(DocumentEvent e) {
+				runSearch();
+			}
+
+			@Override
+			public void removeUpdate(DocumentEvent e) {
+				runSearch();
+			}
+
+			@Override
+			public void changedUpdate(DocumentEvent e) {
+			}
+		});
+		searchField.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "searchNext");
+		searchField.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK),
+				"searchPrev");
+		searchField.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "searchClose");
+		searchField.getActionMap().put("searchNext", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				chatView.nextHit();
+				updateSearchCount();
+			}
+		});
+		searchField.getActionMap().put("searchPrev", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				chatView.previousHit();
+				updateSearchCount();
+			}
+		});
+		searchField.getActionMap().put("searchClose", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				closeSearch();
+			}
+		});
+		searchPrevBtn.addActionListener(e -> {
+			chatView.previousHit();
+			updateSearchCount();
+		});
+		searchNextBtn.addActionListener(e -> {
+			chatView.nextHit();
+			updateSearchCount();
+		});
+		searchCloseBtn.addActionListener(e -> closeSearch());
+
+		// --- 멘션 ---
+		// 방 참여자 목록에서 더블클릭하면 입력창에 "@아이디 " 넣기
+		roomMemberJlist.addMouseListener(new MouseAdapter() {
+			@Override
+			public void mouseClicked(MouseEvent e) {
+				if (e.getClickCount() == 2 && !myRoomID.isEmpty()) {
+					int i = roomMemberJlist.locationToIndex(e.getPoint());
+					if (i >= 0) {
+						insertMention(roomMemberVC.get(i));
+					}
+				}
+			}
+		});
+		// 입력창에서 "@지" 까지 쓰고 Tab을 누르면 방 참여자 아이디로 자동 완성
+		msg_tf.setFocusTraversalKeysEnabled(false);
+		msg_tf.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "completeMention");
+		msg_tf.getActionMap().put("completeMention", new AbstractAction() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public void actionPerformed(ActionEvent e) {
+				completeMention();
+			}
+		});
+	}
+
+	// ---------- 이모지 ----------
+
+	/** 이모지 버튼 위에 이모지 표를 띄움. 누르면 입력창 커서 위치에 들어감 */
+	private void showEmojiPopup() {
+		if (myRoomID.isEmpty()) {
+			return;
+		}
+		Font emojiFont = ChatTheme.emojiFont(20f);
+		Font chatFont = msg_tf.getFont();
+		// 이 컴퓨터에서 그릴 수 있는 이모지만 보여줌 (못 그리면 네모로 깨지므로)
+		List<String> usable = new ArrayList<>();
+		for (String em : EMOJIS) {
+			if (emojiFont.canDisplayUpTo(em) == -1 && chatFont.canDisplayUpTo(em) == -1) {
+				usable.add(em);
+			}
+		}
+		JPopupMenu popup = new JPopupMenu();
+		JPanel panel = new JPanel(new BorderLayout(0, 6));
+		panel.setBorder(new EmptyBorder(8, 8, 8, 8));
+		if (!usable.isEmpty()) {
+			panel.add(emojiGrid(usable, emojiFont, popup, 8), BorderLayout.CENTER);
+		}
+		// 글자 이모티콘은 어느 컴퓨터에서나 보임
+		List<String> emoticons = new ArrayList<>();
+		for (String em : EMOTICONS) {
+			if (chatFont.canDisplayUpTo(em) == -1) {
+				emoticons.add(em);
+			}
+		}
+		JPanel south = new JPanel(new BorderLayout(0, 4));
+		JLabel title = new JLabel("이모티콘");
+		title.putClientProperty("FlatLaf.styleClass", "small");
+		south.add(title, BorderLayout.NORTH);
+		south.add(emojiGrid(emoticons, chatFont, popup, 4), BorderLayout.CENTER);
+		panel.add(south, usable.isEmpty() ? BorderLayout.CENTER : BorderLayout.SOUTH);
+		popup.add(panel);
+		Dimension size = popup.getPreferredSize();
+		popup.show(emojiBtn, emojiBtn.getWidth() - size.width, -size.height - 4); // 버튼 오른쪽 끝에 맞춰 위로
+	}
+
+	private JPanel emojiGrid(List<String> items, Font font, JPopupMenu popup, int columns) {
+		JPanel grid = new JPanel(new GridLayout(0, columns, 2, 2));
+		for (String em : items) {
+			JButton b = new JButton(em);
+			b.putClientProperty("JButton.buttonType", "toolBarButton");
+			b.setFont(font);
+			b.setFocusable(false);
+			b.setMargin(new Insets(2, 4, 2, 4));
+			b.addActionListener(e -> {
+				msg_tf.replaceSelection(em);
+				popup.setVisible(false);
+				msg_tf.requestFocus();
+			});
+			grid.add(b);
+		}
+		return grid;
+	}
+
+	// ---------- 접속 상태 ----------
+
+	/** 상태 버튼을 누르면 온라인 / 자리비움 / 다른 용무 중 메뉴 */
+	private void showStatusPopup() {
+		JPopupMenu menu = new JPopupMenu();
+		for (String st : STATUSES) {
+			JMenuItem item = new JMenuItem(AvatarIcon.statusName(st), new AvatarIcon.Dot(st));
+			item.setFont(item.getFont().deriveFont(st.equals(myStatus) ? Font.BOLD : Font.PLAIN));
+			item.addActionListener(e -> setMyStatus(st, false));
+			menu.add(item);
+		}
+		menu.show(statusBtn, 0, statusBtn.getHeight());
+	}
+
+	/** 내 상태를 바꾸고 서버에 알림. auto가 true면 자동 자리비움 */
+	private void setMyStatus(String st, boolean auto) {
+		autoAway = auto;
+		if (st.equals(myStatus)) {
+			return;
+		}
+		myStatus = st;
+		statusMap.put(clientID, st);
+		updateStatusButton();
+		refreshStatusViews();
+		if (socketEstablished) {
+			sendMsg("Status/" + st);
+		}
+	}
+
+	private void updateStatusButton() {
+		statusBtn.setText(AvatarIcon.statusName(myStatus) + " ▾");
+		statusBtn.setIcon(new AvatarIcon.Dot(myStatus));
+		if (!clientID.isEmpty()) {
+			myNameLabel.setIcon(new AvatarIcon(clientID, 32, myStatus));
+		}
+	}
+
+	/** 목록들의 상태 점 다시 그리기 */
+	private void refreshStatusViews() {
+		clientJlist.repaint();
+		roomMemberJlist.repaint();
+	}
+
+	private String statusOf(String id) {
+		String st = statusMap.get(id);
+		return st == null ? "online" : st;
+	}
+
+	/** 키보드/마우스 입력이 있을 때마다 불림 (아주 자주 불리므로 가볍게) */
+	private void onUserActivity() {
+		lastActivity = System.currentTimeMillis();
+		if (autoAway) { // 자동 자리비움 중이었다면 다시 온라인으로
+			autoAway = false;
+			SwingUtilities.invokeLater(() -> setMyStatus("online", false));
+		}
+	}
+
+	/** 오래 입력이 없으면 자동으로 자리비움 (직접 고른 '다른 용무 중'은 그대로 둠) */
+	private void checkIdle() {
+		long idle = System.currentTimeMillis() - lastActivity;
+		if (socketEstablished && "online".equals(myStatus) && idle >= AUTO_AWAY_MINUTES * 60_000L) {
+			setMyStatus("away", true);
+		}
+	}
+
+	// ---------- 대화 검색 ----------
+
+	private void openSearch() {
+		if (!isVisible()) {
+			return;
+		}
+		searchBar.setVisible(true);
+		searchBar.revalidate();
+		searchField.requestFocusInWindow();
+		searchField.selectAll();
+		runSearch();
+	}
+
+	private void closeSearch() {
+		searchBar.setVisible(false);
+		searchBar.revalidate();
+		chatView.clearSearch();
+		searchCountLabel.setText("");
+		msg_tf.requestFocusInWindow();
+	}
+
+	private void runSearch() {
+		if (!searchBar.isVisible()) {
+			return;
+		}
+		chatView.search(searchField.getText());
+		updateSearchCount();
+	}
+
+	private void updateSearchCount() {
+		String q = searchField.getText().trim();
+		int n = chatView.getHitCount();
+		if (q.isEmpty()) {
+			searchCountLabel.setText("");
+		} else if (n == 0) {
+			searchCountLabel.setText("결과 없음");
+		} else {
+			searchCountLabel.setText(chatView.getHitPosition() + " / " + n);
+		}
+		searchPrevBtn.setEnabled(n > 1);
+		searchNextBtn.setEnabled(n > 1);
+	}
+
+	// ---------- 멘션 ----------
+
+	/** 입력창 커서 위치에 "@아이디 " 넣기 */
+	private void insertMention(String id) {
+		if (id.equals(clientID)) {
+			return;
+		}
+		String text = msg_tf.getText();
+		int caret = msg_tf.getCaretPosition();
+		boolean needSpace = caret > 0 && !Character.isWhitespace(text.charAt(caret - 1));
+		msg_tf.replaceSelection((needSpace ? " " : "") + "@" + id + " ");
+		msg_tf.requestFocus();
+	}
+
+	/** "@지"까지 쓰고 Tab → 방 참여자 중 "지"로 시작하는 아이디로 완성 (여러 명이면 누를 때마다 다음 사람) */
+	private void completeMention() {
+		String text = msg_tf.getText();
+		int caret = msg_tf.getCaretPosition();
+		int at = text.lastIndexOf('@', caret - 1);
+		if (at < 0 || (at > 0 && !Character.isWhitespace(text.charAt(at - 1)))) {
+			return;
+		}
+		String typed = text.substring(at + 1, caret);
+		if (typed.contains(" ")) {
+			return;
+		}
+		List<String> candidates = new ArrayList<>();
+		for (String id : roomMemberVC) {
+			if (!id.equals(clientID)) {
+				candidates.add(id);
+			}
+		}
+		candidates.add(ChatView.MENTION_ALL);
+		// 지금 쓴 글자가 이미 완성된 아이디라면 그 다음 후보로 (Tab 반복)
+		String prefix = completionPrefix != null && candidates.contains(typed) && typed.startsWith(completionPrefix)
+				? completionPrefix
+				: typed;
+		List<String> matches = new ArrayList<>();
+		for (String id : candidates) {
+			if (id.startsWith(prefix)) {
+				matches.add(id);
+			}
+		}
+		if (matches.isEmpty()) {
+			return;
+		}
+		int idx = matches.indexOf(typed);
+		String pick = matches.get((idx + 1) % matches.size());
+		completionPrefix = prefix;
+		msg_tf.select(at + 1, caret);
+		msg_tf.replaceSelection(pick);
+	}
+
+	private String completionPrefix; // Tab 자동 완성 중 처음 쓴 글자
+
+	/** 나를 멘션한 메시지가 왔을 때: 창을 안 보고 있으면 소리 + 작업표시줄 깜빡임 + 제목에 표시 */
+	private void notifyMention(String sender) {
+		if (isActive()) {
+			return;
+		}
+		Toolkit.getDefaultToolkit().beep();
+		pendingMentions++;
+		updateTitle();
+		try {
+			if (Taskbar.isTaskbarSupported() && Taskbar.getTaskbar().isSupported(Taskbar.Feature.USER_ATTENTION_WINDOW)) {
+				Taskbar.getTaskbar().requestWindowUserAttention(this);
+			}
+		} catch (RuntimeException e) {
+			// 지원하지 않는 환경이면 무시
+		}
+	}
+
+	/** 창 제목: "(@2) Java Chat - 아이디 | 방이름" */
+	private void updateTitle() {
+		String t = "Java Chat - " + clientID + (myRoomID.isEmpty() ? "" : " | " + myRoomID);
+		setTitle(pendingMentions > 0 ? "(@" + pendingMentions + ") " + t : t);
 	}
 
 	// 서버 연결 시도
@@ -530,8 +983,13 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		refreshClientJList();
 		setTitle("Java Chat - " + clientID); // 창 제목 설정
 		myNameLabel.setText(clientID);
-		myNameLabel.setIcon(new AvatarIcon(clientID, 32));
+		myNameLabel.setIcon(new AvatarIcon(clientID, 32, myStatus)); // [수정] 상태 점 포함
+		chatView.setMyId(clientID); // [추가] 멘션 확인용
+		if (!"online".equals(myStatus)) { // [추가] 로그인 전에 상태를 골라 두었다면 서버에 알림
+			sendMsg("Status/" + myStatus);
+		}
 		chatView.addSystem(clientID + "님, 환영합니다. 왼쪽에서 채팅방을 만들거나 참여해 보세요.");
+		chatView.addSystem("팁: @아이디로 부르기(Tab 자동 완성) · Ctrl+F 대화 검색 · 😊 버튼으로 이모지");
 
 		// 서버로부터 메시지를 계속 수신하는 별도 스레드 시작
 		new Thread(new Runnable() {
@@ -695,7 +1153,22 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 
 		case "Whisper": // [추가] 귓속말 받음
 			chatView.addWhisper(message, clientID, rest, false);
+			notifyMention(message); // [추가] 귓속말도 나에게 온 것이므로 알림
 			break;
+
+		case "Status": { // [추가] 접속 상태: Status/아이디/상태
+			if ("online".equals(rest)) {
+				statusMap.remove(message);
+			} else {
+				statusMap.put(message, rest);
+			}
+			if (message.equals(clientID)) { // 서버가 확인해 준 내 상태
+				myStatus = rest;
+				updateStatusButton();
+			}
+			refreshStatusViews();
+			break;
+		}
 
 		case "WhisperSent": // [추가] 내가 보낸 귓속말 확인
 			chatView.addWhisper(clientID, message, rest, true);
@@ -738,6 +1211,9 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 			int msgId = Integer.parseInt(p[1]);
 			String sender = p[3];
 			chatView.addChat(sender, p[4], sender.equals(clientID), msgId, Integer.parseInt(p[2]));
+			if (!sender.equals(clientID) && ChatView.isMentioned(p[4], clientID)) {
+				notifyMention(sender); // [추가] 나를 부르면 알림
+			}
 			typingUsers.remove(sender); // 메시지를 보냈으면 입력 중 표시 지움
 			updateTypingLabel();
 			lastReceivedMsgId = Math.max(lastReceivedMsgId, msgId);
@@ -832,9 +1308,12 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		updateTypingLabel();
 		lastReceivedMsgId = 0; // [추가] 메시지 번호는 방마다 따로 매겨짐
 		lastReadSentId = 0;
+		if (searchBar.isVisible()) { // [추가] 방을 옮기면 검색창 닫기
+			closeSearch();
+		}
 		chatView.clear(); // 새 방에 들어가면 채팅창 비우기
 		setRoomControls(true);
-		setTitle("Java Chat - " + clientID + " | " + myRoomID); // 타이틀 업데이트
+		updateTitle(); // [수정] 타이틀 업데이트 (멘션 표시 포함)
 		updateRoomHeader();
 		roomJlist.repaint(); // 현재 방 굵게 표시
 		msg_tf.requestFocus();
@@ -848,8 +1327,9 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		msg_tf.setEditable(inRoom);
 		sendBtn.setEnabled(inRoom);
 		imageBtn.setEnabled(inRoom); // [추가]
+		emojiBtn.setEnabled(inRoom); // [추가]
 		msg_tf.putClientProperty("JTextField.placeholderText",
-				inRoom ? "메시지 입력  ·  귓속말: /w 아이디 내용" : "채팅방에 들어가면 메시지를 보낼 수 있어요");
+				inRoom ? "메시지 입력  ·  귓속말: /w 아이디 내용  ·  멘션: @아이디 (Tab)" : "채팅방에 들어가면 메시지를 보낼 수 있어요");
 		msg_tf.repaint();
 	}
 
@@ -904,6 +1384,7 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 	// 클라이언트 목록(Vector)에서 ID 제거
 	private void removeClientFromJlist(String clientID) {
 		clientVC.remove(clientID);
+		statusMap.remove(clientID); // [추가]
 		typingUsers.remove(clientID); // [추가]
 		updateTypingLabel();
 	}
@@ -1207,13 +1688,16 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 		roomMemberJlist.setListData(roomMemberVC);
 
 		// GUI 상태 변경
+		if (searchBar.isVisible()) { // [추가]
+			closeSearch();
+		}
 		chatView.clear();
 		chatView.addSystem(leftRoom + " 방에서 나왔습니다."); // [추가]
 		setRoomControls(false);
 		updateRoomHeader();
 		roomJlist.repaint();
 
-		setTitle("Java Chat - " + clientID); // 타이틀을 사용자 ID만으로 변경
+		updateTitle(); // [수정] 타이틀을 사용자 ID만으로 변경
 	}
 
 	public void keyPressed(KeyEvent e) {
@@ -1261,9 +1745,15 @@ public class Client2025 extends JFrame implements ActionListener, KeyListener {
 				setText("#  " + id);
 				setFont(id.equals(myRoomID) ? f.deriveFont(Font.BOLD) : f);
 			} else {
-				setIcon(new AvatarIcon(id, 24));
-				setText(id.equals(clientID) ? id + "  (나)" : id);
+				String st = statusOf(id); // [추가] 접속 상태 점
+				setIcon(new AvatarIcon(id, 24, st));
+				String label = id.equals(clientID) ? id + "  (나)" : id;
+				if (!"online".equals(st) && mode == USER) { // 오른쪽 참여자 목록은 좁아서 점으로만 표시
+					label += "  · " + AvatarIcon.statusName(st);
+				}
+				setText(label);
 				setFont(f);
+				setToolTipText(id + " · " + AvatarIcon.statusName(st));
 			}
 			return this;
 		}
